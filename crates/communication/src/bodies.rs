@@ -12,7 +12,7 @@ use crate::emission::{
 use crate::matrix::{Memory, NextPost, NextThread, Notice};
 use crate::organism::{Emitter, Receptive};
 use crate::signal::{Heard_Data, Open_Data, Opened_Data, Output, Refused_Data, Say_Data};
-use crate::{Content, MatrixFailure, Post, PostId, State, Thread, ThreadId};
+use crate::{Content, Post, PostId, State, Thread, ThreadId};
 
 impl Receptive for Memory {
     async fn open(&mut self, emitter: &Emitter, open: Open_Data) -> Output {
@@ -55,16 +55,17 @@ impl Receptive for Memory {
             .iter_mut()
             .find(|thread| thread.thread_id == say.thread_id)
             .expect("the thread was found above");
-        let root_refused = match thread.post_vector.first().map(|root| &root.state) {
-            Some(State::Refused(failure)) => Some(failure.clone()),
-            _ => None,
-        };
+        let rootless = matches!(
+            thread.post_vector.first().map(|root| &root.state),
+            Some(State::Refused(_) | State::Unobserved)
+        );
         thread.post_vector.push(Post {
             post_id,
             content: say.content,
-            state: match root_refused {
-                Some(failure) => State::Refused(failure),
-                None => State::Waiting,
+            state: if rootless {
+                State::Rootless
+            } else {
+                State::Waiting
             },
         });
         self.fly_next(emitter);
@@ -115,11 +116,8 @@ impl Receptive for Memory {
                 self.land(rooted.post_id, State::Posted(rooted.event_id));
             }
             Rooting_Data::Unrooted(unrooted) => {
-                self.land(
-                    unrooted.post_id,
-                    State::Refused(unrooted.matrix_failure.clone()),
-                );
-                self.refuse_followers(unrooted.post_id, unrooted.matrix_failure);
+                self.land(unrooted.post_id, State::Refused(unrooted.matrix_failure));
+                self.unroot_followers(unrooted.post_id);
             }
         }
         self.fly_next(emitter);
@@ -152,7 +150,10 @@ impl Receptive for Memory {
         _unobserved: Unobserved,
     ) {
         match emission {
-            Emission::PostRoot(post_root) => self.land(post_root.post_id, State::Unobserved),
+            Emission::PostRoot(post_root) => {
+                self.land(post_root.post_id, State::Unobserved);
+                self.unroot_followers(post_root.post_id);
+            }
             Emission::PostInThread(post_in_thread) => {
                 self.land(post_in_thread.post_id, State::Unobserved)
             }
@@ -192,8 +193,10 @@ impl Memory {
         }
     }
 
-    /// A thread whose root was refused refuses the posts waiting in it.
-    fn refuse_followers(&mut self, root: PostId, failure: MatrixFailure) {
+    /// A thread whose root was Refused or Unobserved has no root to post in:
+    /// the posts waiting in it are Rootless, so nothing waits on what can
+    /// never arrive.
+    fn unroot_followers(&mut self, root: PostId) {
         if let Some(thread) = self
             .threads
             .0
@@ -202,7 +205,7 @@ impl Memory {
         {
             for post in thread.post_vector.iter_mut().skip(1) {
                 if post.state == State::Waiting {
-                    post.state = State::Refused(failure.clone());
+                    post.state = State::Rootless;
                 }
             }
         }

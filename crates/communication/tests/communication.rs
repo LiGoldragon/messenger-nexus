@@ -264,7 +264,8 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
     assert_eq!(life.stop().await, Death::Stopped);
 }
 
-/// A Say before its root is Posted waits, and is Refused when the root was.
+/// A Say before its root is Posted waits; when its root is Refused it is
+/// Rootless at once, and a later Say to that thread is admitted Rootless.
 #[tokio::test]
 async fn a_say_waits_for_its_root() {
     let probe = Probe::new("a_say_waits_for_its_root");
@@ -283,7 +284,7 @@ async fn a_say_waits_for_its_root() {
         Probe::landed(&handle, ThreadId(1), PostId(2)).await,
         State::Posted(_)
     ));
-    // Refused with its root.
+    // Rootless with its refused root.
     Probe::open(&handle, "slow 0.2").await;
     let refused_root = Probe::open(&handle, "refuse").await;
     Probe::say(&handle, refused_root.thread_id, "before the refusal").await;
@@ -297,19 +298,59 @@ async fn a_say_waits_for_its_root() {
     );
     assert_eq!(
         Probe::state(&handle, refused_root.thread_id, PostId(5)).await,
-        State::Refused(MatrixFailure::Forbidden)
+        State::Rootless
     );
-    Probe::say(&handle, refused_root.thread_id, "after the refusal").await;
+    assert_eq!(
+        Probe::say(&handle, refused_root.thread_id, "after the refusal").await,
+        Output::Said(PostId(6)),
+        "a Say to a rootless thread is admitted"
+    );
     assert_eq!(
         Probe::state(&handle, refused_root.thread_id, PostId(6)).await,
-        State::Refused(MatrixFailure::Forbidden)
+        State::Rootless
     );
     assert!(
         !probe
             .calls()
             .iter()
             .any(|call| call.contains("the refusal")),
-        "no post of a refused thread was sent"
+        "no post of a rootless thread was sent"
+    );
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// An Unobserved root leaves its thread Rootless too: the posts waiting in
+/// it, and every later Say.
+#[tokio::test]
+async fn an_unobserved_root_leaves_its_thread_rootless() {
+    let probe = Probe::new("an_unobserved_root_leaves_its_thread_rootless");
+    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let lost = Probe::open(&handle, "lose").await;
+    Probe::say(&handle, lost.thread_id, "before the loss").await;
+    assert_eq!(
+        Probe::landed(&handle, lost.thread_id, lost.post_id).await,
+        State::Unobserved
+    );
+    assert_eq!(
+        Probe::state(&handle, lost.thread_id, PostId(2)).await,
+        State::Rootless
+    );
+    assert_eq!(
+        Probe::say(&handle, lost.thread_id, "after the loss").await,
+        Output::Said(PostId(3))
+    );
+    assert_eq!(
+        Probe::state(&handle, lost.thread_id, PostId(3)).await,
+        State::Rootless
+    );
+    let next = Probe::open(&handle, "another thread").await;
+    assert!(matches!(
+        Probe::landed(&handle, next.thread_id, next.post_id).await,
+        State::Posted(_)
+    ));
+    assert!(
+        !probe.calls().iter().any(|call| call.contains("the loss")),
+        "no post of a rootless thread was sent"
     );
     assert_eq!(life.stop().await, Death::Stopped);
 }
