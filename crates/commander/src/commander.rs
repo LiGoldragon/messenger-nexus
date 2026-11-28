@@ -359,6 +359,18 @@ pub fn root_text(subject: &str, text: &str) -> String {
     format!("{subject}\n{text}")
 }
 
+/// The Matrix JSON event that posts a root: its words, the subject on the
+/// first line, then the content. It goes on standard input, as every post of
+/// words does, so no body is ever on the commander's command line, where any
+/// local user could read it.
+pub fn root_event(subject: &str, text: &str) -> String {
+    json!({
+        "type": "m.room.message",
+        "content": { "msgtype": "m.text", "body": root_text(subject, text) },
+    })
+    .to_string()
+}
+
 /// The Emission of the communication translator, under the lock over the state.
 pub struct Commander<'lock> {
     credentials: PathBuf,
@@ -439,15 +451,7 @@ impl Emitting for Commander<'_> {
     async fn post_root(&mut self, request: PostRoot_Data) -> Rooting_Data {
         let posted = match &request.content {
             Content::Text(text) => self
-                .call(
-                    &request.channel,
-                    vec![
-                        Argument::Message(root_text(&request.subject.0, &text.0)),
-                        Argument::PrintEventId,
-                        Argument::JsonOutput,
-                    ],
-                    None,
-                )
+                .event_call(&request.channel, root_event(&request.subject.0, &text.0))
                 .posted_event_id(self.lock, self.time_limit),
             Content::Image(path) => {
                 self.post_image(&request.channel, path, ImagePlace::Root(&request.subject))
