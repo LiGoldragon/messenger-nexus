@@ -1,0 +1,25 @@
+[package]
+name = "communication"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+trace = ["organic-runtime/trace"]
+
+[dependencies]
+organic-runtime = { git = "https://github.com/LiGoldragon/organic-runtime-prototype", rev = "c5761a72975e36dcf60e5efc59b4436f373d2c3d" }
+tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros"] }
+flow.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[test]]
+name = "communication"
+required-features = ["trace"]
