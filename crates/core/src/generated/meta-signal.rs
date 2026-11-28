@@ -11,8 +11,7 @@ pub enum Setting {
     Homeserver(messenger::Homeserver),
     RoomId(messenger::RoomId),
     LivingUserId(messenger::LivingUserId),
-    CredentialPath(messenger::CredentialPath),
-    CryptoStorePath(messenger::CryptoStorePath),
+    CommanderPath(messenger::CommanderPath),
     Communicator(flow::Address),
     FlowClientPath(messenger::FlowClientPath),
 }

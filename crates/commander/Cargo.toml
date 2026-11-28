@@ -1,0 +1,33 @@
+[package]
+name = "communication-commander"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The communication translator that calls Matrix Commander: file-backed Memory,
+# the Commander and the flow client as Emission, and the one-shot command.
+[lib]
+name = "communication_commander"
+path = "src/lib.rs"
+
+[[bin]]
+name = "communication"
+path = "src/bin/communication.rs"
+
+[[bin]]
+name = "communication-meta"
+path = "src/bin/communication_meta.rs"
+
+[dependencies]
+messenger-core = { path = "../core", features = ["datom"] }
+rkyv.workspace = true
+flow = { workspace = true, features = ["datom"] }
+datom-codec.workspace = true
+protos.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+unused = { level = "warn", priority = -1 }

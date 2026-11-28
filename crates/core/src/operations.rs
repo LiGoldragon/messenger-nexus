@@ -2,10 +2,10 @@
 //! belong to the translator; operations receive only admitted `Heard` content.
 
 use crate::{
-    Configuration, Content, Refusal, Setting, Thread,
+    Channel, Configuration, Content, Refusal, Setting, Thread,
     emission::{
         About, Announcing_Data, Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data,
-        PostUnreadable, Posting_Data, Rooting_Data,
+        PostUnreadable_Data, Posting_Data, Rooting_Data,
     },
     memory::{Notice, State},
     operation::{
@@ -14,6 +14,25 @@ use crate::{
         Outcome_Opening_Data, Outcome_Saying_Data, Unreadable_Data,
     },
 };
+
+impl Configuration {
+    /// What the room is reached through, once every part of it is configured:
+    /// an emission to the room carries it, the translator keeps none.
+    pub fn channel(&self) -> Result<Channel, Refusal> {
+        match (
+            &self.homeserver_option,
+            &self.room_id_option,
+            &self.commander_path_option,
+        ) {
+            (Some(homeserver), Some(room_id), Some(commander_path)) => Ok(Channel {
+                homeserver: homeserver.clone(),
+                room_id: room_id.clone(),
+                commander_path: commander_path.clone(),
+            }),
+            _ => Err(Refusal::Unconfigured),
+        }
+    }
+}
 
 /// The operation's sole route into its persisted domain state.
 pub trait Remembering {
@@ -27,7 +46,7 @@ pub trait Emitting {
     async fn post_root(&mut self, request: PostRoot_Data) -> Rooting_Data;
     async fn post_in_thread(&mut self, request: PostInThread_Data) -> Posting_Data;
     async fn deliver(&mut self, request: Deliver_Data) -> Delivery_Data;
-    async fn post_unreadable(&mut self, request: PostUnreadable) -> Announcing_Data;
+    async fn post_unreadable(&mut self, request: PostUnreadable_Data) -> Announcing_Data;
 }
 
 #[allow(async_fn_in_trait)]
@@ -85,17 +104,14 @@ impl<Memory: Remembering, Emission: Emitting> Opening for Messenger<Memory, Emis
             Ok(state) => state,
             Err(refusal) => return Outcome_Opening_Data::Refused(refusal),
         };
-        let configuration = &state.configuration;
-        if configuration.homeserver_option.is_none()
-            || configuration.room_id_option.is_none()
-            || configuration.credential_path_option.is_none()
-            || configuration.crypto_store_path_option.is_none()
-        {
-            return Outcome_Opening_Data::Refused(Refusal::Unconfigured);
-        }
+        let channel = match state.configuration.channel() {
+            Ok(channel) => channel,
+            Err(refusal) => return Outcome_Opening_Data::Refused(refusal),
+        };
         let rooted = self
             .emission
             .post_root(PostRoot_Data {
+                channel,
                 subject: request.subject.clone(),
                 content: request.content,
             })
@@ -135,9 +151,14 @@ impl<Memory: Remembering, Emission: Emitting> Saying for Messenger<Memory, Emiss
         {
             return Outcome_Saying_Data::Refused(Refusal::UnknownThread(request.thread_id));
         }
+        let channel = match state.configuration.channel() {
+            Ok(channel) => channel,
+            Err(refusal) => return Outcome_Saying_Data::Refused(refusal),
+        };
         match self
             .emission
             .post_in_thread(PostInThread_Data {
+                channel,
                 thread_id: request.thread_id,
                 content: request.content,
             })
@@ -169,9 +190,10 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
             Content::Text(text) => text,
             Content::Image(_) => return Outcome_Hearing_Data::Refused(Refusal::UnsupportedContent),
         };
-        if state.configuration.flow_client_path_option.is_none() {
-            return Outcome_Hearing_Data::Refused(Refusal::Unconfigured);
-        }
+        let flow_client_path = match state.configuration.flow_client_path_option.clone() {
+            Some(path) => path,
+            None => return Outcome_Hearing_Data::Refused(Refusal::Unconfigured),
+        };
         let destination = match request.thread_id_option {
             Some(thread_id) => match state
                 .thread_vector
@@ -179,6 +201,7 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
                 .find(|thread| thread.thread_id == thread_id)
             {
                 Some(thread) => Deliver_Data {
+                    flow_client_path,
                     address: thread.address,
                     about: About::Subject(thread.subject),
                     text,
@@ -189,6 +212,7 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
                 let configuration = state.configuration;
                 match configuration.address_option {
                     Some(address) => Deliver_Data {
+                        flow_client_path,
                         address,
                         about: About::Outside,
                         text,
@@ -215,15 +239,15 @@ impl<Memory: Remembering, Emission: Emitting> Unreading for Messenger<Memory, Em
         if state.notice == Notice::Announced {
             return Unreadable_Data::Withheld;
         }
-        let configuration = &state.configuration;
-        if configuration.homeserver_option.is_none()
-            || configuration.room_id_option.is_none()
-            || configuration.credential_path_option.is_none()
-            || configuration.crypto_store_path_option.is_none()
+        let channel = match state.configuration.channel() {
+            Ok(channel) => channel,
+            Err(refusal) => return Unreadable_Data::Refused(refusal),
+        };
+        match self
+            .emission
+            .post_unreadable(PostUnreadable_Data { channel })
+            .await
         {
-            return Unreadable_Data::Refused(Refusal::Unconfigured);
-        }
-        match self.emission.post_unreadable(PostUnreadable {}).await {
             Announcing_Data::Posted => {
                 state.notice = Notice::Announced;
                 match self.memory.replace(state) {
@@ -249,8 +273,7 @@ impl<Memory: Remembering, Emission> Configuring for Messenger<Memory, Emission> 
             Setting::Homeserver(value) => configuration.homeserver_option = Some(value),
             Setting::RoomId(value) => configuration.room_id_option = Some(value),
             Setting::LivingUserId(value) => configuration.living_user_id_option = Some(value),
-            Setting::CredentialPath(value) => configuration.credential_path_option = Some(value),
-            Setting::CryptoStorePath(value) => configuration.crypto_store_path_option = Some(value),
+            Setting::CommanderPath(value) => configuration.commander_path_option = Some(value),
             Setting::Communicator(value) => configuration.address_option = Some(value),
             Setting::FlowClientPath(value) => configuration.flow_client_path_option = Some(value),
         }
