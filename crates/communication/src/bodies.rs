@@ -1,7 +1,9 @@
 //! Written by hand: the bodies of the Communication Nexus, as the table of
 //! Proposal 9 has them, and nothing else. No body waits on anything outside
 //! the organism: every answer is decided from the memory when the input is
-//! taken, and the posts wait in the memory, one in flight at a time.
+//! taken, and the posts wait in the memory, one in flight at a time. What
+//! returns is matched by the emission it returns with: the post is the one
+//! that emission carried, found by its PostId.
 
 use organic_runtime::{Unobserved, Unsent};
 
@@ -19,8 +21,7 @@ impl Receptive for Memory {
         if let Some(refused) = self.unpostable(&open.content) {
             return Output::Refused(refused);
         }
-        let thread_id = self.next_thread.0;
-        self.next_thread = NextThread(ThreadId(thread_id.0 + 1));
+        let thread_id = self.mint_thread();
         let post_id = self.mint_post();
         self.threads.0.push(Thread {
             thread_id,
@@ -110,63 +111,110 @@ impl Receptive for Memory {
         Output::UnreadAccepted
     }
 
-    async fn emission_rooting(&mut self, emitter: &Emitter, rooting: Rooting_Data) {
-        match rooting {
-            Rooting_Data::Rooted(rooted) => {
-                self.land(rooted.post_id, State::Posted(rooted.event_id));
-            }
-            Rooting_Data::Unrooted(unrooted) => {
-                self.land(unrooted.post_id, State::Refused(unrooted.matrix_failure));
-                self.unroot_followers(unrooted.post_id);
-            }
-        }
-        self.fly_next(emitter);
-    }
-
-    async fn emission_posting(&mut self, emitter: &Emitter, posting: Posting_Data) {
-        match posting {
-            Posting_Data::Posted(posted) => {
-                self.land(posted.post_id, State::Posted(posted.event_id))
-            }
-            Posting_Data::Unposted(unposted) => {
-                self.land(unposted.post_id, State::Refused(unposted.matrix_failure))
+    /// The root returned is the post its emission carried.
+    async fn emission_rooting(
+        &mut self,
+        emitter: &Emitter,
+        emission: Emission,
+        rooting: Rooting_Data,
+    ) {
+        if let Some(post_id) = emission.post_id() {
+            match rooting {
+                Rooting_Data::Rooted(event_id) => self.land(post_id, State::Posted(event_id)),
+                Rooting_Data::Unrooted(matrix_failure) => {
+                    self.land(post_id, State::Refused(matrix_failure));
+                    self.unroot_followers(post_id);
+                }
             }
         }
         self.fly_next(emitter);
     }
 
-    async fn emission_announcing(&mut self, _emitter: &Emitter, announcing: Announcing_Data) {
+    /// The post returned is the one its emission carried.
+    async fn emission_posting(
+        &mut self,
+        emitter: &Emitter,
+        emission: Emission,
+        posting: Posting_Data,
+    ) {
+        if let Some(post_id) = emission.post_id() {
+            match posting {
+                Posting_Data::Posted(event_id) => self.land(post_id, State::Posted(event_id)),
+                Posting_Data::Unposted(matrix_failure) => {
+                    self.land(post_id, State::Refused(matrix_failure))
+                }
+            }
+        }
+        self.fly_next(emitter);
+    }
+
+    /// The notice's EventId comes back with it; nothing reads it yet.
+    async fn emission_announcing(
+        &mut self,
+        _emitter: &Emitter,
+        _emission: Emission,
+        announcing: Announcing_Data,
+    ) {
         if let Announcing_Data::Unannounced(_) = announcing {
             self.notice = Notice::Quiet;
         }
     }
 
-    /// The post may have been made, so it is sent no second time. A notice
-    /// unobserved stays Announced, for the same reason.
+    /// An emission unobserved is sent no second time. Unanswered, the post
+    /// may have been made; Rejected, it was not, and the runtime counts it
+    /// unobserved all the same. Its post is Unobserved, and a root's thread
+    /// Rootless. A notice unobserved stays Announced.
     async fn emission_unobserved(
         &mut self,
         emitter: &Emitter,
         emission: Emission,
         _unobserved: Unobserved,
     ) {
-        match emission {
-            Emission::PostRoot(post_root) => {
-                self.land(post_root.post_id, State::Unobserved);
-                self.unroot_followers(post_root.post_id);
-            }
-            Emission::PostInThread(post_in_thread) => {
-                self.land(post_in_thread.post_id, State::Unobserved)
-            }
-            Emission::PostUnreadable(_) => {}
+        if let Some(post_id) = emission.post_id() {
+            self.land(post_id, State::Unobserved);
+            self.unroot_followers(post_id);
         }
         self.fly_next(emitter);
     }
 }
 
+impl Emission {
+    /// The post an emission carries; the notice carries none.
+    fn post_id(&self) -> Option<PostId> {
+        match self {
+            Emission::PostRoot(post_root) => Some(post_root.post_id),
+            Emission::PostInThread(post_in_thread) => Some(post_in_thread.post_id),
+            Emission::PostUnreadable(_) => None,
+        }
+    }
+}
+
 impl Memory {
+    /// The ids exhausted, no Integer follows the next: the body dies, a
+    /// deliberate death the same in every build, and the organism dies
+    /// Failed. No id is given out twice.
+    fn mint_thread(&mut self) -> ThreadId {
+        let thread_id = self.next_thread.0;
+        let Some(next) = thread_id.0.checked_add(1) else {
+            panic!(
+                "the thread ids are exhausted: no Integer follows {}",
+                thread_id.0
+            );
+        };
+        self.next_thread = NextThread(ThreadId(next));
+        thread_id
+    }
+
+    /// As `mint_thread`, for the posts.
     fn mint_post(&mut self) -> PostId {
         let post_id = self.next_post.0;
-        self.next_post = NextPost(PostId(post_id.0 + 1));
+        let Some(next) = post_id.0.checked_add(1) else {
+            panic!(
+                "the post ids are exhausted: no Integer follows {}",
+                post_id.0
+            );
+        };
+        self.next_post = NextPost(PostId(next));
         post_id
     }
 

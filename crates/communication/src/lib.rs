@@ -5,10 +5,9 @@
 //! of its one end is not of the organism: whoever starts it gives it, in
 //! `Translators`, beside the seed. Here it is the `Translator` of
 //! `commander.rs`, the Commander of the crate communication-commander. The
-//! types the Commander
-//! speaks, the Channel and what it is made of, the Content and the
-//! MatrixFailure, are messenger-core's, taken here as they stand: one
-//! contract, one source.
+//! types the Commander speaks, the Channel and what it is made of, the
+//! Content and the MatrixFailure, are messenger-core's, taken here as they
+//! stand: one contract, one source.
 //!
 //! ```ethos sketch
 //! Library
@@ -61,14 +60,18 @@
 //! [ PostRoot.{ PostId Channel Subject Content }
 //!   PostInThread.{ PostId Channel Root.EventId Content }
 //!   PostUnreadable.Channel ]
-//! [ Rooting.[ Rooted.{ PostId EventId }
-//!             Unrooted.{ PostId MatrixFailure } ]
-//!   Posting.[ Posted.{ PostId EventId }
-//!             Unposted.{ PostId MatrixFailure } ]
-//!   Announcing.[ Announced
+//! [ Rooting.[ Rooted.EventId
+//!             Unrooted.MatrixFailure ]
+//!   Posting.[ Posted.EventId
+//!             Unposted.MatrixFailure ]
+//!   Announcing.[ Announced.EventId
 //!                Unannounced.MatrixFailure ] ]
 //! []
 //! ```
+//!
+//! An outcome names no post: it returns with the emission it answers, and
+//! a body finds the post by the PostId of that emission. The EventIds are
+//! the outside's, each as Matrix gave it.
 //!
 //! ```ethos sketch
 //! Matrix
@@ -82,6 +85,7 @@
 //!
 //! ```ethos sketch
 //! Organism
+//! []
 //! [ :communication:signal ]
 //! [ :communication:emission ]
 //! [ :communication:matrix ]
@@ -297,44 +301,20 @@ pub mod emission {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Rooted_Data {
-        pub post_id: PostId,
-        pub event_id: EventId,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Unrooted_Data {
-        pub post_id: PostId,
-        pub matrix_failure: MatrixFailure,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Rooting_Data {
-        Rooted(Rooted_Data),
-        Unrooted(Unrooted_Data),
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Unposted_Data {
-        pub post_id: PostId,
-        pub matrix_failure: MatrixFailure,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Posted_Data {
-        pub post_id: PostId,
-        pub event_id: EventId,
+        Rooted(EventId),
+        Unrooted(MatrixFailure),
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Posting_Data {
-        Posted(Posted_Data),
-        Unposted(Unposted_Data),
+        Posted(EventId),
+        Unposted(MatrixFailure),
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Announcing_Data {
-        Announced,
+        Announced(EventId),
         Unannounced(MatrixFailure),
     }
 
@@ -388,7 +368,7 @@ pub mod matrix {
 }
 pub mod organism {
     #[cfg(feature = "trace")]
-    use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::trace::{Step, Trace, Witness};
     use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Translating, Unobserved};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
@@ -398,12 +378,27 @@ pub mod organism {
     use super::matrix::Memory;
     use super::signal::{Heard_Data, Input, Open_Data, Output, Say_Data};
 
+    /// Which organism a step is of, in this organism's own paths: itself,
+    /// for it holds no organs. The runtime is generic over it.
+    #[cfg(feature = "trace")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Organ {
+        Communication,
+    }
+
     pub struct Seed {
         pub memory: Memory,
         pub bound: Bound,
         pub emission: Bound,
+    }
+
+    /// The live things given at start beside the seed: the trace it records
+    /// into. They are live, not data, so they are no part of the seed, which
+    /// is read from a datom. An ordinary build holds none of them, and this
+    /// holds nothing.
+    pub struct Probes {
         #[cfg(feature = "trace")]
-        pub trace: Trace,
+        pub trace: Trace<Organ>,
     }
 
     /// The ends of the emitter, the only thing of it a body is handed.
@@ -427,13 +422,18 @@ pub mod organism {
             input: Input,
             answer: oneshot::Sender<Output>,
         },
-        Emission(emission::Output),
+        /// An emission returned with its outcome.
+        Emission(emission::Input, emission::Output),
+        /// An emission returned unobserved.
         EmissionUnobserved(emission::Input, Unobserved),
     }
 
     impl Deliverable<emission::Input, emission::Output> for Reception {
-        fn observed(outcome: emission::Output) -> Self {
-            Reception::Emission(outcome)
+        #[cfg(feature = "trace")]
+        type Organ = Organ;
+
+        fn observed(sent: emission::Input, outcome: emission::Output) -> Self {
+            Reception::Emission(sent, outcome)
         }
 
         fn unobserved(sent: emission::Input, unobserved: Unobserved) -> Self {
@@ -448,9 +448,9 @@ pub mod organism {
         carriers: Carriers,
         memory: Memory,
         #[cfg(feature = "trace")]
-        memory_witness: Witness,
+        memory_witness: Witness<Organ>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
     }
 
     #[derive(Clone)]
@@ -466,12 +466,13 @@ pub mod organism {
         task: JoinHandle<Death>,
         death: Option<Death>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
     }
 
     /// The bodies: one for each input and one for each return, written by
     /// hand on the memory, handed the ends of the emitter. A body for a
-    /// return answers nobody.
+    /// return answers nobody; it is given back the emission it returns, by
+    /// which it matches what returned.
     pub trait Receptive {
         fn open(
             &mut self,
@@ -498,16 +499,19 @@ pub mod organism {
         fn emission_rooting(
             &mut self,
             emitter: &Emitter,
+            emission: emission::Input,
             rooting: emission::Rooting_Data,
         ) -> impl std::future::Future<Output = ()> + Send;
         fn emission_posting(
             &mut self,
             emitter: &Emitter,
+            emission: emission::Input,
             posting: emission::Posting_Data,
         ) -> impl std::future::Future<Output = ()> + Send;
         fn emission_announcing(
             &mut self,
             emitter: &Emitter,
+            emission: emission::Input,
             announcing: emission::Announcing_Data,
         ) -> impl std::future::Future<Output = ()> + Send;
         fn emission_unobserved(
@@ -519,18 +523,26 @@ pub mod organism {
     }
 
     impl Organism {
-        pub fn start<Emission>(seed: Seed, translators: Translators<Emission>) -> (Handle, Life)
+        pub fn start<Emission>(
+            seed: Seed,
+            translators: Translators<Emission>,
+            probes: Probes,
+        ) -> (Handle, Life)
         where
             Emission:
                 Translating<emission::Input, Outcome = emission::Output> + Send + Sync + 'static,
         {
+            let Probes {
+                #[cfg(feature = "trace")]
+                trace,
+            } = probes;
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
                 translators.emission,
                 sender.downgrade(),
                 #[cfg(feature = "trace")]
-                seed.trace.clone(),
+                trace.clone(),
                 #[cfg(feature = "trace")]
                 Organ::Communication,
             );
@@ -544,11 +556,9 @@ pub mod organism {
                 },
                 memory: seed.memory,
                 #[cfg(feature = "trace")]
-                memory_witness: seed
-                    .trace
-                    .witness(Organ::Communication, Step::MemoryDropped),
+                memory_witness: trace.witness(Organ::Communication, Step::MemoryDropped),
                 #[cfg(feature = "trace")]
-                trace: seed.trace.clone(),
+                trace: trace.clone(),
             };
             let task = tokio::spawn(organism.live());
             (
@@ -558,7 +568,7 @@ pub mod organism {
                     task,
                     death: None,
                     #[cfg(feature = "trace")]
-                    trace: seed.trace,
+                    trace,
                 },
             )
         }
@@ -590,13 +600,13 @@ pub mod organism {
                                 Err(death) => break death,
                             }
                         }
-                        Some(Reception::Emission(outcome)) => {
+                        Some(Reception::Emission(sent, outcome)) => {
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Communication, Step::Received);
                             let returned = match outcome {
-                                emission::Output::Rooting(rooting) => Body::new(self.memory.emission_rooting(&self.emitter, rooting)).run().await,
-                                emission::Output::Posting(posting) => Body::new(self.memory.emission_posting(&self.emitter, posting)).run().await,
-                                emission::Output::Announcing(announcing) => Body::new(self.memory.emission_announcing(&self.emitter, announcing)).run().await,
+                                emission::Output::Rooting(rooting) => Body::new(self.memory.emission_rooting(&self.emitter, sent, rooting)).run().await,
+                                emission::Output::Posting(posting) => Body::new(self.memory.emission_posting(&self.emitter, sent, posting)).run().await,
+                                emission::Output::Announcing(announcing) => Body::new(self.memory.emission_announcing(&self.emitter, sent, announcing)).run().await,
                             };
                             if let Err(death) = returned {
                                 break death;

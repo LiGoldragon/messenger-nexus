@@ -10,15 +10,18 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use communication::organism::{Organism, Translators};
+use communication::emission::{
+    Announcing_Data, Input as Emission, Output as Outcome, PostRoot_Data,
+};
+use communication::organism::{Organ, Organism, Probes, Translators};
 use communication::signal::{Input, Open_Data, Opened_Data, Output, Refused_Data, Say_Data};
 use communication::{
     Address, Channel, CommanderPath, Communicator, Configuration, Content, EventId, Homeserver,
     MatrixFailure, Post, PostId, RoomId, State, Subject, Text, Thread, ThreadId, Translator,
 };
 use communication_commander::{StateDirectory, StateLock};
-use organic_runtime::trace::{Event, Organ, Step, Trace};
-use organic_runtime::{Bound, Death};
+use organic_runtime::trace::{Event, Record, Step};
+use organic_runtime::{Bound, Death, Rejection, Translated, Translating};
 use tokio::time::Instant;
 
 const FAKE: &str = r##"#!/bin/sh
@@ -49,10 +52,10 @@ esac
 "##;
 
 /// One test's fake program, its record of calls, its state, and the
-/// organism's trace.
+/// record of the organism's trace.
 struct Probe {
     directory: PathBuf,
-    trace: Trace,
+    trace: Record<Organ>,
 }
 
 impl Probe {
@@ -67,7 +70,7 @@ impl Probe {
         std::fs::set_permissions(&program, permissions).expect("the fake is executable");
         Self {
             directory,
-            trace: Trace::default(),
+            trace: Record::default(),
         }
     }
 
@@ -90,7 +93,13 @@ impl Probe {
         communication::organism::Handle,
         communication::organism::Life,
     ) {
-        Organism::start(self.seed(), self.translators())
+        Organism::start(
+            self.seed(),
+            self.translators(),
+            Probes {
+                trace: self.trace.trace(),
+            },
+        )
     }
 
     fn channel(&self) -> Channel {
@@ -120,7 +129,6 @@ impl Probe {
             },
             bound: Bound::new(64).expect("a bound the queue takes"),
             emission: Bound::new(4).expect("a bound the queue takes"),
-            trace: self.trace.clone(),
         }
     }
 
@@ -211,7 +219,24 @@ impl Probe {
         }
     }
 
-    fn event(step: Step) -> Event {
+    /// What the translator yields of one emission, run as the carrier runs
+    /// it, on a blocking thread.
+    async fn translated(translator: Translator, emission: Emission) -> Translated<Outcome> {
+        tokio::task::spawn_blocking(move || translator.translate(&emission))
+            .await
+            .expect("the translation ran")
+    }
+
+    fn post_root(&self, text: &str) -> Emission {
+        Emission::PostRoot(PostRoot_Data {
+            post_id: PostId(1),
+            channel: self.channel(),
+            subject: Subject("A test".to_owned()),
+            content: Self::text(text),
+        })
+    }
+
+    fn event(step: Step) -> Event<Organ> {
         Event {
             organ: Organ::Communication,
             step,
@@ -573,4 +598,70 @@ async fn two_translators_share_no_state() {
     assert_eq!(free_probe.calls().len(), 1);
     assert_eq!(held_life.stop().await, Death::Stopped);
     assert_eq!(free_life.stop().await, Death::Stopped);
+}
+
+/// A commander killed before it printed an event id is Unanswered, not a
+/// panic: the post may have been made.
+#[tokio::test]
+async fn a_killed_commander_is_unanswered() {
+    let probe = Probe::new("a_killed_commander_is_unanswered");
+    let translator = Translator::new(probe.state_directory().root());
+    assert_eq!(
+        Probe::translated(translator, probe.post_root("lose")).await,
+        Translated::Unanswered
+    );
+    assert_eq!(probe.calls(), vec!["lose|".to_owned()]);
+}
+
+/// A state lock that cannot be taken is Rejected, Unadmitted, and no call
+/// is made: here the state is a file, where no directory can be made.
+#[tokio::test]
+async fn an_untakeable_lock_is_rejected() {
+    let probe = Probe::new("an_untakeable_lock_is_rejected");
+    let state = probe.directory.join("state");
+    std::fs::write(&state, "not a directory").expect("the state is a file");
+    let translator = Translator::new(&state);
+    assert_eq!(
+        Probe::translated(translator, probe.post_root("never posted")).await,
+        Translated::Rejected(Rejection::Unadmitted)
+    );
+    assert!(probe.calls().is_empty(), "no call under no lock");
+}
+
+/// In the organism, a post whose lock is not taken is Unobserved, never
+/// Refused, and its thread Rootless; nothing is sent again.
+#[tokio::test]
+async fn a_rejected_post_is_unobserved() {
+    let probe = Probe::new("a_rejected_post_is_unobserved");
+    std::fs::write(probe.directory.join("state"), "not a directory").expect("the state is a file");
+    let (handle, life) = probe.start();
+    let rejected = Probe::open(&handle, "never posted").await;
+    Probe::say(&handle, rejected.thread_id, "after the rejection").await;
+    assert_eq!(
+        Probe::landed(&handle, rejected.thread_id, rejected.post_id).await,
+        State::Unobserved
+    );
+    assert_eq!(
+        Probe::state(&handle, rejected.thread_id, PostId(2)).await,
+        State::Rootless
+    );
+    assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 1);
+    assert!(probe.calls().is_empty(), "nothing was posted");
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// The room notice keeps the EventId Matrix gave it.
+#[tokio::test]
+async fn the_notice_keeps_its_event_id() {
+    let probe = Probe::new("the_notice_keeps_its_event_id");
+    let translator = Translator::new(probe.state_directory().root());
+    let Translated::Observed(Outcome::Announcing(Announcing_Data::Announced(event_id))) =
+        Probe::translated(translator, Emission::PostUnreadable(probe.channel())).await
+    else {
+        panic!("the notice was not announced");
+    };
+    assert!(
+        event_id.0.starts_with("$fake-"),
+        "the EventId the fake gave: {event_id:?}"
+    );
 }

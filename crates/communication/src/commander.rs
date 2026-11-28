@@ -21,25 +21,25 @@
 //! the next emission until it is done.
 //!
 //! The Commander speaks messenger-core's emissions, and the Communication
-//! Nexus its own: the Nexus names a post by its PostId and the root of a
-//! thread by its EventId, where messenger-core names that root a ThreadId.
-//! The two meet here alone. A call the Commander answers Unobserved had no
-//! outcome that was observed, and the post may have been made: the
-//! translation panics, which the carrier returns as Unanswered with its
-//! emission.
+//! Nexus its own: the Nexus names the root of a thread by its EventId,
+//! where messenger-core names that root a ThreadId. The two meet here
+//! alone. An outcome names no post: it returns with its emission.
+//!
+//! What it can foresee it yields, and panics for none of it. A state lock
+//! not taken is Rejected, Unadmitted: no call was made. A call the
+//! Commander answers Unobserved had no outcome that was observed, and the
+//! post may have been made: it is Unanswered. Every other outcome is
+//! Observed, the EventIds as the Commander returns them, the notice's too.
 
 use std::future::Future;
-use std::io;
-use std::path::PathBuf;
 
 use communication_commander::{Commander, StateDirectory, StateLock};
 use messenger_core::emission as commanded;
 use messenger_core::operations::Emitting;
-use organic_runtime::Translating;
+use organic_runtime::{Rejection, Translated, Translating};
 
 use crate::emission::{
-    Announcing_Data, Input, Output, PostInThread_Data, PostRoot_Data, Posted_Data, Posting_Data,
-    Rooted_Data, Rooting_Data, Unposted_Data, Unrooted_Data,
+    Announcing_Data, Input, Output, PostInThread_Data, PostRoot_Data, Posting_Data, Rooting_Data,
 };
 use crate::{Channel, EventId, MatrixFailure};
 
@@ -52,24 +52,19 @@ pub struct Translator {
 
 impl Translator {
     /// The translator on a state directory.
-    pub fn new(state: impl Into<PathBuf>) -> Self {
+    pub fn new(state: impl Into<std::path::PathBuf>) -> Self {
         Self {
             state: StateDirectory::new(state),
         }
     }
 
     /// One call of the Commander under the lock, which the Commander gives
-    /// to the program it runs, or why none was made.
+    /// to the program it runs; a lock not taken admits no call.
     fn call<Called>(
         &self,
         call: impl FnOnce(&mut Commander<'_>) -> Called,
-    ) -> Result<Called, MatrixFailure> {
-        let lock = StateLock::acquire(&self.state).map_err(|error: io::Error| {
-            MatrixFailure::Other(format!(
-                "the state lock of {} was not taken: {error}",
-                self.state.root().display()
-            ))
-        })?;
+    ) -> Result<Called, Rejection> {
+        let lock = StateLock::acquire(&self.state).map_err(|_| Rejection::Unadmitted)?;
         let mut commander = Commander::new(&self.state, &lock);
         Ok(call(&mut commander))
     }
@@ -79,72 +74,60 @@ impl Translator {
         tokio::runtime::Handle::current().block_on(called)
     }
 
-    /// A call the Commander answers Unobserved is no outcome at all.
-    fn observed(failure: MatrixFailure) -> MatrixFailure {
+    /// A failure the Commander observed is the outcome; Unobserved is none.
+    fn failed(failure: MatrixFailure, outcome: fn(MatrixFailure) -> Output) -> Translated<Output> {
         match failure {
-            // Until the runtime's typed Translated comes, in the next wave,
-            // Unobserved is yielded by the panic the carrier returns as
-            // Unanswered.
-            MatrixFailure::Unobserved => {
-                panic!("the commander's call ended unobserved; the post may have been made")
-            }
-            failure => failure,
+            MatrixFailure::Unobserved => Translated::Unanswered,
+            failure => Translated::Observed(outcome(failure)),
         }
     }
 
-    fn post_root(&self, post_root: &PostRoot_Data) -> Rooting_Data {
+    fn post_root(&self, post_root: &PostRoot_Data) -> Translated<Output> {
         let request = commanded::PostRoot_Data {
             channel: post_root.channel.clone(),
             subject: post_root.subject.clone(),
             content: post_root.content.clone(),
         };
-        let rooted = self.call(|commander| Self::finished(commander.post_root(request)));
-        match rooted {
-            Ok(commanded::Rooting_Data::Rooted(root)) => Rooting_Data::Rooted(Rooted_Data {
-                post_id: post_root.post_id,
-                event_id: EventId(root.0),
-            }),
-            Ok(commanded::Rooting_Data::Unrooted(failure)) | Err(failure) => {
-                Rooting_Data::Unrooted(Unrooted_Data {
-                    post_id: post_root.post_id,
-                    matrix_failure: Self::observed(failure),
-                })
+        match self.call(|commander| Self::finished(commander.post_root(request))) {
+            Err(rejection) => Translated::Rejected(rejection),
+            Ok(commanded::Rooting_Data::Rooted(root)) => {
+                Translated::Observed(Output::Rooting(Rooting_Data::Rooted(EventId(root.0))))
             }
+            Ok(commanded::Rooting_Data::Unrooted(failure)) => Self::failed(failure, |failure| {
+                Output::Rooting(Rooting_Data::Unrooted(failure))
+            }),
         }
     }
 
-    fn post_in_thread(&self, post_in_thread: &PostInThread_Data) -> Posting_Data {
+    fn post_in_thread(&self, post_in_thread: &PostInThread_Data) -> Translated<Output> {
         let request = commanded::PostInThread_Data {
             channel: post_in_thread.channel.clone(),
             thread_id: messenger_core::ThreadId(post_in_thread.root.0.0.clone()),
             content: post_in_thread.content.clone(),
         };
-        let posted = self.call(|commander| Self::finished(commander.post_in_thread(request)));
-        match posted {
-            Ok(commanded::Posting_Data::Posted(event_id)) => Posting_Data::Posted(Posted_Data {
-                post_id: post_in_thread.post_id,
-                event_id: EventId(event_id.0),
-            }),
-            Ok(commanded::Posting_Data::Unposted(failure)) | Err(failure) => {
-                Posting_Data::Unposted(Unposted_Data {
-                    post_id: post_in_thread.post_id,
-                    matrix_failure: Self::observed(failure),
-                })
+        match self.call(|commander| Self::finished(commander.post_in_thread(request))) {
+            Err(rejection) => Translated::Rejected(rejection),
+            Ok(commanded::Posting_Data::Posted(event_id)) => {
+                Translated::Observed(Output::Posting(Posting_Data::Posted(EventId(event_id.0))))
             }
+            Ok(commanded::Posting_Data::Unposted(failure)) => Self::failed(failure, |failure| {
+                Output::Posting(Posting_Data::Unposted(failure))
+            }),
         }
     }
 
-    fn post_unreadable(&self, channel: &Channel) -> Announcing_Data {
+    fn post_unreadable(&self, channel: &Channel) -> Translated<Output> {
         let request = commanded::PostUnreadable_Data {
             channel: channel.clone(),
         };
-        let announced = self.call(|commander| Self::finished(commander.post_unreadable(request)));
-        match announced {
-            // The notice's event id stays with the Commander: Announced is bare.
-            Ok(commanded::Announcing_Data::Posted(_)) => Announcing_Data::Announced,
-            Ok(commanded::Announcing_Data::Unposted(failure)) | Err(failure) => {
-                Announcing_Data::Unannounced(Self::observed(failure))
-            }
+        match self.call(|commander| Self::finished(commander.post_unreadable(request))) {
+            Err(rejection) => Translated::Rejected(rejection),
+            Ok(commanded::Announcing_Data::Posted(event_id)) => Translated::Observed(
+                Output::Announcing(Announcing_Data::Announced(EventId(event_id.0))),
+            ),
+            Ok(commanded::Announcing_Data::Unposted(failure)) => Self::failed(failure, |failure| {
+                Output::Announcing(Announcing_Data::Unannounced(failure))
+            }),
         }
     }
 }
@@ -153,13 +136,11 @@ impl Translator {
 impl Translating<Input> for Translator {
     type Outcome = Output;
 
-    fn translate(&self, sent: &Input) -> Output {
+    fn translate(&self, sent: &Input) -> Translated<Output> {
         match sent {
-            Input::PostRoot(post_root) => Output::Rooting(self.post_root(post_root)),
-            Input::PostInThread(post_in_thread) => {
-                Output::Posting(self.post_in_thread(post_in_thread))
-            }
-            Input::PostUnreadable(channel) => Output::Announcing(self.post_unreadable(channel)),
+            Input::PostRoot(post_root) => self.post_root(post_root),
+            Input::PostInThread(post_in_thread) => self.post_in_thread(post_in_thread),
+            Input::PostUnreadable(channel) => self.post_unreadable(channel),
         }
     }
 }

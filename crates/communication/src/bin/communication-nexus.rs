@@ -9,14 +9,14 @@
 //! `signal::Input` in datom text and reads one line holding the `Output`.
 //! The translator is made on the Place's State, where the sending device's
 //! credentials and store, and the lock over them, are found, and is given
-//! at start beside the seed.
+//! at start beside the seed, with the probes.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use communication::Translator;
 use communication::matrix::Memory;
-use communication::organism::{Handle, Organism, Seed, Translators};
+use communication::organism::{Handle, Organism, Probes, Seed, Translators};
 use communication::signal::Input;
 use datom_codec::{Actualizing, Budget, Datomizable, Potential};
 use organic_runtime::Bound;
@@ -55,8 +55,6 @@ impl SeedText {
             memory: self.memory,
             bound: Bound::new(self.receptor_bound)?,
             emission: Bound::new(self.emission_bound)?,
-            #[cfg(feature = "trace")]
-            trace: organic_runtime::trace::Trace::default(),
         })
     }
 }
@@ -112,7 +110,13 @@ async fn run(invocation: Invocation) -> Result<(), String> {
     let translators = Translators {
         emission: Translator::new(&place.state),
     };
-    let (handle, life) = Organism::start(seed, translators);
+    // An ordinary build gives no probe; built with trace, its record is read
+    // by nobody.
+    let probes = Probes {
+        #[cfg(feature = "trace")]
+        trace: organic_runtime::trace::Record::default().trace(),
+    };
+    let (handle, life) = Organism::start(seed, translators, probes);
     loop {
         tokio::select! {
             _ = terminate.recv() => break,

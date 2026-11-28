@@ -900,8 +900,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/LiGoldragon/organic-runtime-prototype";
-          rev = "cb0f07a1de1e73140af7386658b52eb04847bd0a";
-          sha256 = "0v7ng93rd8xvi4264dnvbcnwxhwh7m8lg2nkvzwj4ixszfikkv7v";
+          rev = "b893b85eab5a1a1aef2570c48dfa683d6464ab6a";
+          sha256 = "18x0hxq1gypbl5h8ps16wws3qybl3s9p44r613s8nk7p3ylxqqsj";
         };
         libName = "organic_runtime";
         dependencies = [
