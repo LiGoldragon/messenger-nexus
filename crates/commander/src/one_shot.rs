@@ -146,9 +146,10 @@ impl OneShot {
             .map_err(|error| Fault::State(format!("locking: {error}")))?;
         let mut messenger = Messenger {
             memory: FileMemory::new(self.state.memory_path()),
-            emission: Commander::new(&self.state),
+            emission: Commander::new(&self.state, &lock),
         };
         let outcome = block_on(messenger.attempt(operation));
+        drop(messenger);
         drop(lock);
         let answer = Answering::try_from(outcome).map_err(|unanswerable| Fault::Unanswerable(Box::new(unanswerable)))?;
         Ok(Answer {

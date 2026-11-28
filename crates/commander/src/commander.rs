@@ -3,7 +3,11 @@
 //! The channel an emission carries names the commander executable and the room;
 //! the sending device's credentials and store are found in the state of the
 //! Place the translator was started with. The caller holds the state lock, so
-//! no second call runs on the same store.
+//! no second call runs on the same store, and the commander is given the locked
+//! file as its standard input, so it holds the lock to its own end.
+//!
+//! Every value is passed joined to its long option, `--message=<text>`: a value
+//! that begins with `-` is then never read as an option.
 //!
 //! An image is two calls: an encrypted upload, which prints its content URI
 //! and decryption keys, then the `m.image` event carrying them, at the root or
@@ -11,7 +15,6 @@
 
 use std::{
     ffi::OsString,
-    io::{ErrorKind, Write},
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -27,7 +30,7 @@ use messenger_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{flow_client::FlowClient, state::StateDirectory};
+use crate::{flow_client::FlowClient, lock::StateLock, state::StateDirectory};
 
 /// What a failure says when the commander may have posted before it failed.
 pub const MAY_HAVE_POSTED: &str = "the post may have been made";
@@ -35,7 +38,8 @@ pub const MAY_HAVE_POSTED: &str = "the post may have been made";
 /// The words posted at room level when a message could not be read. Tentative.
 pub const UNREADABLE_NOTICE: &str = "A message could not be read; please say it again.";
 
-/// One argument of Matrix Commander, each a flag and its value.
+/// One argument of Matrix Commander: one word, a long option joined by `=` to
+/// its value where it has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Argument {
     Credentials(PathBuf),
@@ -52,22 +56,30 @@ pub enum Argument {
 }
 
 impl Argument {
-    pub fn words(&self) -> Vec<OsString> {
+    pub fn word(&self) -> OsString {
         match self {
-            Self::Credentials(path) => vec!["-c".into(), path.clone().into_os_string()],
-            Self::Store(path) => vec!["-s".into(), path.clone().into_os_string()],
-            Self::Room(room) => vec!["-r".into(), room.0.clone().into()],
-            Self::Message(text) => vec!["-m".into(), text.clone().into()],
-            Self::EventFromStandardInput => vec!["-e".into(), "-".into()],
-            Self::Upload(path) => vec!["--upload".into(), path.clone().into_os_string()],
-            Self::PrintEventId => vec!["--print-event-id".into()],
-            Self::JsonOutput => vec!["-o".into(), "json".into()],
+            Self::Credentials(path) => Self::joined("--credentials", path.as_os_str()),
+            Self::Store(path) => Self::joined("--store", path.as_os_str()),
+            Self::Room(room) => Self::joined("--room", room.0.as_ref()),
+            Self::Message(text) => Self::joined("--message", text.as_ref()),
+            Self::EventFromStandardInput => Self::joined("--event", "-".as_ref()),
+            Self::Upload(path) => Self::joined("--upload", path.as_os_str()),
+            Self::PrintEventId => "--print-event-id".into(),
+            Self::JsonOutput => Self::joined("--output", "json".as_ref()),
         }
+    }
+
+    /// `--option=value`: argparse takes all after the `=` as the value.
+    fn joined(option: &str, value: &std::ffi::OsStr) -> OsString {
+        let mut word = OsString::from(option);
+        word.push("=");
+        word.push(value);
+        word
     }
 }
 
 /// A command line as a typed value: the program, its arguments and what it is
-/// told on standard input.
+/// told on standard input, which is the locked file holding it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommanderCall {
     pub program: PathBuf,
@@ -84,17 +96,20 @@ struct Ended {
 
 impl CommanderCall {
     pub fn words(&self) -> Vec<OsString> {
-        self.arguments.iter().flat_map(Argument::words).collect()
+        self.arguments.iter().map(Argument::word).collect()
     }
 
-    fn run(&self) -> Result<Ended, MatrixFailure> {
-        let mut child = Command::new(&self.program)
+    /// Runs the call with the locked file as its standard input: the commander
+    /// holds the lock until it ends, whether or not this process outlives it.
+    fn run(&self, lock: &StateLock) -> Result<Ended, MatrixFailure> {
+        let input = lock
+            .standard_input(self.standard_input.as_deref().unwrap_or_default())
+            .map_err(|error| {
+                MatrixFailure::Other(format!("the commander's input could not be written: {error}"))
+            })?;
+        let child = Command::new(&self.program)
             .args(self.words())
-            .stdin(if self.standard_input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -104,22 +119,12 @@ impl CommanderCall {
                     self.program.display()
                 ))
             })?;
-        if let (Some(input), Some(mut pipe)) = (&self.standard_input, child.stdin.take()) {
-            // A commander that ended before reading breaks the pipe; its exit
-            // status says why.
-            match pipe.write_all(input.as_bytes()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
-                Err(error) => {
-                    return Err(MatrixFailure::Other(format!(
-                        "the commander's input could not be written: {error}"
-                    )));
-                }
-            }
-        }
         let output = child.wait_with_output().map_err(|error| {
             MatrixFailure::Other(format!("the commander's end could not be awaited: {error}"))
         })?;
+        // What it was told has been read; emptying the file only keeps it off
+        // the disk, and the call's end stands whether or not that succeeds.
+        let _ = lock.empty();
         Ok(Ended {
             standard_output: String::from_utf8_lossy(&output.stdout).into_owned(),
             standard_error: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -127,47 +132,76 @@ impl CommanderCall {
         })
     }
 
-    /// The standard output of a call that ended with status 0.
-    ///
-    /// Killed by a signal, the commander has no exit status and may have
-    /// posted: that failure says so. Ending with a status other than 0 is a
-    /// failure in which Matrix Commander raised its send error before it ended.
-    fn standard_output(&self) -> Result<String, MatrixFailure> {
-        let ended = self.run()?;
-        match (ended.status.code(), ended.status.signal()) {
-            (Some(0), _) => Ok(ended.standard_output),
-            (Some(code), _) => Err(MatrixFailure::Other(format!(
-                "the commander exited with status {code}: {}",
-                ended.standard_error.trim()
-            ))),
-            (None, signal) => Err(MatrixFailure::Other(format!(
-                "{MAY_HAVE_POSTED}: the commander was killed by signal {}",
-                signal.map_or_else(|| "unknown".to_owned(), |number| number.to_string())
-            ))),
-        }
+    /// The standard output of the call, if it ended with status 0.
+    fn standard_output(&self, lock: &StateLock) -> Result<String, MatrixFailure> {
+        self.run(lock)?.standard_output()
     }
 
     /// The event id of the post, from the first output line that is a JSON
-    /// object carrying one. Status 0 without one leaves the post possibly made.
-    fn posted_event_id(&self) -> Result<String, MatrixFailure> {
-        let output = self.standard_output()?;
-        event_id(&output).ok_or_else(|| {
-            MatrixFailure::Other(format!(
-                "{MAY_HAVE_POSTED}: the commander ended with status 0 and printed no event id"
-            ))
-        })
+    /// object carrying one. Status 0 without one leaves the post possibly made;
+    /// an event id printed before any other end says the post was made.
+    fn posted_event_id(&self, lock: &StateLock) -> Result<String, MatrixFailure> {
+        let ended = self.run(lock)?;
+        match event_id(&ended.standard_output) {
+            Some(event_id) => match ended.status.code() {
+                Some(0) => Ok(event_id),
+                _ => Err(MatrixFailure::Other(format!(
+                    "{MAY_HAVE_POSTED}: the commander printed the event id {event_id} of its post, then {}",
+                    ended.end()
+                ))),
+            },
+            None => {
+                ended.standard_output()?;
+                Err(MatrixFailure::Other(format!(
+                    "{MAY_HAVE_POSTED}: the commander ended with status 0 and printed no event id"
+                )))
+            }
+        }
     }
 
     /// The content URI and decryption keys of an upload. Nothing is posted by
     /// an upload, so a failure here leaves the room as it was.
-    fn uploaded(&self) -> Result<Upload, MatrixFailure> {
-        let output = self.standard_output()?;
+    fn uploaded(&self, lock: &StateLock) -> Result<Upload, MatrixFailure> {
+        let output = self.standard_output(lock)?;
         Upload::from_output(&output).ok_or_else(|| {
             MatrixFailure::Other(
                 "the commander ended its upload with status 0 and printed no content URI and decryption keys"
                     .to_owned(),
             )
         })
+    }
+}
+
+impl Ended {
+    /// How the call ended, in words: its exit status and what it said on
+    /// standard error, or the signal that killed it.
+    fn end(&self) -> String {
+        match (self.status.code(), self.status.signal()) {
+            (Some(code), _) => format!(
+                "exited with status {code}: {}",
+                self.standard_error.trim()
+            ),
+            (None, signal) => format!(
+                "was killed by signal {}",
+                signal.map_or_else(|| "unknown".to_owned(), |number| number.to_string())
+            ),
+        }
+    }
+
+    /// The standard output of a call that ended with status 0.
+    ///
+    /// Killed by a signal, the commander has no exit status and may have
+    /// posted: that failure says so. Ending with a status other than 0 is a
+    /// failure in which Matrix Commander raised its send error before it ended.
+    fn standard_output(self) -> Result<String, MatrixFailure> {
+        match self.status.code() {
+            Some(0) => Ok(self.standard_output),
+            Some(_) => Err(MatrixFailure::Other(format!("the commander {}", self.end()))),
+            None => Err(MatrixFailure::Other(format!(
+                "{MAY_HAVE_POSTED}: the commander {}",
+                self.end()
+            ))),
+        }
     }
 }
 
@@ -327,18 +361,20 @@ pub fn root_text(subject: &str, text: &str) -> String {
     format!("{subject}\n{text}")
 }
 
-/// The Emission of the communication translator.
-pub struct Commander {
+/// The Emission of the communication translator, under the lock over the state.
+pub struct Commander<'lock> {
     credentials: PathBuf,
     store: PathBuf,
+    lock: &'lock StateLock,
     flow_client: FlowClient,
 }
 
-impl Commander {
-    pub fn new(state: &StateDirectory) -> Self {
+impl<'lock> Commander<'lock> {
+    pub fn new(state: &StateDirectory, lock: &'lock StateLock) -> Self {
         Self {
             credentials: state.credentials_path(),
             store: state.store_path(),
+            lock,
             flow_client: FlowClient,
         }
     }
@@ -383,13 +419,13 @@ impl Commander {
                 vec![Argument::Upload(image.path.clone()), Argument::JsonOutput],
                 None,
             )
-            .uploaded()?;
+            .uploaded(self.lock)?;
         self.event_call(channel, image_event(&upload, &image, place))
-            .posted_event_id()
+            .posted_event_id(self.lock)
     }
 }
 
-impl Emitting for Commander {
+impl Emitting for Commander<'_> {
     async fn post_root(&mut self, request: PostRoot_Data) -> Rooting_Data {
         let posted = match &request.content {
             Content::Text(text) => self
@@ -402,7 +438,7 @@ impl Emitting for Commander {
                     ],
                     None,
                 )
-                .posted_event_id(),
+                .posted_event_id(self.lock),
             Content::Image(path) => {
                 self.post_image(&request.channel, path, ImagePlace::Root(&request.subject))
             }
@@ -417,7 +453,7 @@ impl Emitting for Commander {
         let posted = match &request.content {
             Content::Text(text) => self
                 .event_call(&request.channel, thread_event(&request.thread_id, &text.0))
-                .posted_event_id(),
+                .posted_event_id(self.lock),
             Content::Image(path) => {
                 self.post_image(&request.channel, path, ImagePlace::InThread(&request.thread_id))
             }
@@ -438,7 +474,7 @@ impl Emitting for Commander {
             vec![Argument::Message(UNREADABLE_NOTICE.to_owned())],
             None,
         );
-        match call.standard_output() {
+        match call.standard_output(self.lock) {
             Ok(_) => Announcing_Data::Posted,
             Err(failure) => Announcing_Data::Unposted(failure),
         }
