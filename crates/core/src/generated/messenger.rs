@@ -86,7 +86,7 @@ pub enum MatrixFailure {
     Forbidden,
     UnknownRoom,
     Encryption,
-    Unobserved,
+    Unstarted(String),
     Other(String),
 }
 #[rustfmt::skip]
@@ -98,7 +98,6 @@ pub struct ExitStatus(pub i64);
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum FlowFailure {
     Exited(ExitStatus),
-    Signalled,
     Unstarted(String),
     Refused(String),
     Unrecognised(String),
@@ -116,5 +115,6 @@ pub enum Refusal {
     UnsupportedContent,
     MatrixFailure(MatrixFailure),
     FlowFailure(FlowFailure),
+    Unobserved(nexus::Unobserved),
     Memory(Reason),
 }

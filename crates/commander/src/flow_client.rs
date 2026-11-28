@@ -19,6 +19,7 @@ use messenger_core::{
     ExitStatus, FlowFailure,
     emission::{About, Deliver_Data, Delivery_Data},
 };
+use nexus::Unobserved;
 use protos::{Protosizable, Textualizable};
 
 /// What a message heard outside every thread is said to be about. Tentative.
@@ -143,14 +144,20 @@ impl FlowClient {
             .arg(Self::argument(&request))
             .stdin(Stdio::null())
             .output();
+        // A client that did not start is its own failure, Unstarted, carrying
+        // the cause: nothing was sent. One killed by a signal may have sent:
+        // Unanswered.
         match output {
-            Err(error) => Delivery_Data::Undelivered(FlowFailure::Unstarted(error.to_string())),
-            Ok(output) if !output.status.success() => {
-                Delivery_Data::Undelivered(match output.status.code() {
-                    Some(code) => FlowFailure::Exited(ExitStatus(i64::from(code))),
-                    None => FlowFailure::Signalled,
-                })
-            }
+            Err(error) => Delivery_Data::Undelivered(FlowFailure::Unstarted(format!(
+                "{}: {error}",
+                request.flow_client_path.0
+            ))),
+            Ok(output) if !output.status.success() => match output.status.code() {
+                Some(code) => {
+                    Delivery_Data::Undelivered(FlowFailure::Exited(ExitStatus(i64::from(code))))
+                }
+                None => Delivery_Data::Unobserved(Unobserved::Unanswered),
+            },
             Ok(output) => {
                 let reply = String::from_utf8_lossy(&output.stdout);
                 let reply = reply.trim().to_owned();

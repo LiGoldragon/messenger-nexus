@@ -1,5 +1,5 @@
 Library
-[ flow:Address ]
+[ flow:Address nexus:Unobserved ]
 [ Subject.String
   Text.String
   FilePath.String
@@ -31,14 +31,14 @@ Library
                   Forbidden
                   UnknownRoom
                   Encryption
-                  ; The call ended before its outcome was seen, and the post may
-                  ; have been made: killed by a signal, unawaitable, or ended
-                  ; with status 0 and no event id.
-                  Unobserved
+                  ; The commander did not start: the cause, such as no program
+                  ; at the CommanderPath. Nothing was posted.
+                  Unstarted.String
                   Other.String ]
   ExitStatus.Integer
   FlowFailure.[ Exited.ExitStatus
-                Signalled
+                ; The client did not start: the cause, such as no program at
+                ; the FlowClientPath. Nothing was sent.
                 Unstarted.String
                 Refused.String
                 ; Tentative name: the client ended with status 0 and a reply
@@ -50,6 +50,7 @@ Library
             UnsupportedContent
             MatrixFailure
             FlowFailure
+            Unobserved
             Memory.Reason ] ]
 []
 []

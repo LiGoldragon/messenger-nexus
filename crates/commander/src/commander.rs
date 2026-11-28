@@ -28,6 +28,7 @@ use messenger_core::{
     },
     operations::Emitting,
 };
+use nexus::Unobserved;
 use serde_json::{Map, Value, json};
 
 use crate::{flow_client::FlowClient, lock::StateLock, state::StateDirectory};
@@ -84,6 +85,47 @@ pub struct CommanderCall {
     pub standard_input: Option<String>,
 }
 
+/// How a call ends that leaves no post to show: Matrix Commander's own failure,
+/// in which nothing was posted, or Unobserved, its outcome never seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unfinished {
+    Failed(MatrixFailure),
+    Unobserved(Unobserved),
+}
+
+impl From<MatrixFailure> for Unfinished {
+    fn from(failure: MatrixFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<Unfinished> for Rooting_Data {
+    fn from(unfinished: Unfinished) -> Self {
+        match unfinished {
+            Unfinished::Failed(failure) => Self::Unrooted(failure),
+            Unfinished::Unobserved(unobserved) => Self::Unobserved(unobserved),
+        }
+    }
+}
+
+impl From<Unfinished> for Posting_Data {
+    fn from(unfinished: Unfinished) -> Self {
+        match unfinished {
+            Unfinished::Failed(failure) => Self::Unposted(failure),
+            Unfinished::Unobserved(unobserved) => Self::Unobserved(unobserved),
+        }
+    }
+}
+
+impl From<Unfinished> for Announcing_Data {
+    fn from(unfinished: Unfinished) -> Self {
+        match unfinished {
+            Unfinished::Failed(failure) => Self::Unposted(failure),
+            Unfinished::Unobserved(unobserved) => Self::Unobserved(unobserved),
+        }
+    }
+}
+
 /// What a call left: its two output streams and how it ended.
 struct Ended {
     standard_output: String,
@@ -98,7 +140,11 @@ impl CommanderCall {
 
     /// Runs the call with the locked file as its standard input: the commander
     /// holds the lock until it ends, whether or not this process outlives it.
-    fn run(&self, lock: &StateLock) -> Result<Ended, MatrixFailure> {
+    ///
+    /// A commander that did not start is its own failure, Unstarted, carrying
+    /// the cause: nothing was posted. One whose end could not be awaited may
+    /// have posted: Unanswered.
+    fn run(&self, lock: &StateLock) -> Result<Ended, Unfinished> {
         let input = lock
             .standard_input(self.standard_input.as_deref().unwrap_or_default())
             .map_err(|error| {
@@ -111,15 +157,11 @@ impl CommanderCall {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| {
-                MatrixFailure::Other(format!(
-                    "the commander {} did not start: {error}",
-                    self.program.display()
-                ))
+                MatrixFailure::Unstarted(format!("{}: {error}", self.program.display()))
             })?;
-        // A commander whose end cannot be awaited may have posted.
         let output = child
             .wait_with_output()
-            .map_err(|_| MatrixFailure::Unobserved)?;
+            .map_err(|_| Unfinished::Unobserved(Unobserved::Unanswered))?;
         // What it was told has been read; emptying the file only keeps it off
         // the disk, and the call's end stands whether or not that succeeds.
         let _ = lock.empty();
@@ -131,7 +173,7 @@ impl CommanderCall {
     }
 
     /// The standard output of the call, if it ended with status 0.
-    fn standard_output(&self, lock: &StateLock) -> Result<String, MatrixFailure> {
+    fn standard_output(&self, lock: &StateLock) -> Result<String, Unfinished> {
         self.run(lock)?.standard_output()
     }
 
@@ -139,27 +181,27 @@ impl CommanderCall {
     /// object carrying one. Matrix Commander prints it only once the post is
     /// made, so a printed event id is the post's, however the call then ended.
     /// Without one, status 0 or a kill leaves the post possibly made:
-    /// Unobserved.
-    fn posted_event_id(&self, lock: &StateLock) -> Result<EventId, MatrixFailure> {
+    /// Unanswered.
+    fn posted_event_id(&self, lock: &StateLock) -> Result<EventId, Unfinished> {
         let ended = self.run(lock)?;
         match event_id(&ended.standard_output) {
             Some(event_id) => Ok(EventId(event_id)),
             None => {
                 ended.standard_output()?;
-                Err(MatrixFailure::Unobserved)
+                Err(Unfinished::Unobserved(Unobserved::Unanswered))
             }
         }
     }
 
     /// The content URI and decryption keys of an upload. Nothing is posted by
     /// an upload, so a failure here leaves the room as it was.
-    fn uploaded(&self, lock: &StateLock) -> Result<Upload, MatrixFailure> {
+    fn uploaded(&self, lock: &StateLock) -> Result<Upload, Unfinished> {
         let output = self.standard_output(lock)?;
         Upload::from_output(&output).ok_or_else(|| {
-            MatrixFailure::Other(
+            Unfinished::Failed(MatrixFailure::Other(
                 "the commander ended its upload with status 0 and printed no content URI and decryption keys"
                     .to_owned(),
-            )
+            ))
         })
     }
 }
@@ -183,14 +225,13 @@ impl Ended {
     /// The standard output of a call that ended with status 0.
     ///
     /// Killed by a signal, the commander has no exit status and may have
-    /// posted: that failure is Unobserved. Ending with a status other than 0
-    /// is a failure in which Matrix Commander raised its send error before it
-    /// ended.
-    fn standard_output(self) -> Result<String, MatrixFailure> {
+    /// posted: Unanswered. Ending with a status other than 0 is a failure in
+    /// which Matrix Commander raised its send error before it ended.
+    fn standard_output(self) -> Result<String, Unfinished> {
         match self.status.code() {
             Some(0) => Ok(self.standard_output),
-            Some(_) => Err(MatrixFailure::Other(format!("the commander {}", self.end()))),
-            None => Err(MatrixFailure::Unobserved),
+            Some(_) => Err(MatrixFailure::Other(format!("the commander {}", self.end())).into()),
+            None => Err(Unfinished::Unobserved(Unobserved::Unanswered)),
         }
     }
 }
@@ -401,7 +442,7 @@ impl<'lock> Commander<'lock> {
 
     /// Posts an image in two calls: the encrypted upload, then the `m.image`
     /// event that carries its URI and keys. Its event id is returned.
-    fn post_image(&self, channel: &Channel, path: &FilePath, place: ImagePlace<'_>) -> Result<EventId, MatrixFailure> {
+    fn post_image(&self, channel: &Channel, path: &FilePath, place: ImagePlace<'_>) -> Result<EventId, Unfinished> {
         let image = Image::read(path)?;
         let upload = self
             .device_call(
@@ -435,7 +476,7 @@ impl Emitting for Commander<'_> {
         };
         match posted {
             Ok(EventId(event_id)) => Rooting_Data::Rooted(ThreadId(event_id)),
-            Err(failure) => Rooting_Data::Unrooted(failure),
+            Err(unfinished) => unfinished.into(),
         }
     }
 
@@ -450,7 +491,7 @@ impl Emitting for Commander<'_> {
         };
         match posted {
             Ok(event_id) => Posting_Data::Posted(event_id),
-            Err(failure) => Posting_Data::Unposted(failure),
+            Err(unfinished) => unfinished.into(),
         }
     }
 
@@ -470,7 +511,7 @@ impl Emitting for Commander<'_> {
         );
         match call.posted_event_id(self.lock) {
             Ok(event_id) => Announcing_Data::Posted(event_id),
-            Err(failure) => Announcing_Data::Unposted(failure),
+            Err(unfinished) => unfinished.into(),
         }
     }
 }

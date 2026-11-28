@@ -130,6 +130,9 @@ impl<Memory: Remembering, Emission: Emitting> Opening for Messenger<Memory, Emis
             Rooting_Data::Unrooted(failure) => {
                 Outcome_Opening_Data::Refused(Refusal::MatrixFailure(failure))
             }
+            Rooting_Data::Unobserved(unobserved) => {
+                Outcome_Opening_Data::Refused(Refusal::Unobserved(unobserved))
+            }
         }
     }
 }
@@ -163,6 +166,9 @@ impl<Memory: Remembering, Emission: Emitting> Saying for Messenger<Memory, Emiss
             Posting_Data::Posted(event_id) => Outcome_Saying_Data::Said(event_id),
             Posting_Data::Unposted(failure) => {
                 Outcome_Saying_Data::Refused(Refusal::MatrixFailure(failure))
+            }
+            Posting_Data::Unobserved(unobserved) => {
+                Outcome_Saying_Data::Refused(Refusal::Unobserved(unobserved))
             }
         }
     }
@@ -222,6 +228,9 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
             Delivery_Data::Undelivered(failure) => {
                 Outcome_Hearing_Data::Refused(Refusal::FlowFailure(failure))
             }
+            Delivery_Data::Unobserved(unobserved) => {
+                Outcome_Hearing_Data::Refused(Refusal::Unobserved(unobserved))
+            }
         }
     }
 }
@@ -253,6 +262,9 @@ impl<Memory: Remembering, Emission: Emitting> Unreading for Messenger<Memory, Em
             }
             Announcing_Data::Unposted(failure) => {
                 Unreadable_Data::Refused(Refusal::MatrixFailure(failure))
+            }
+            Announcing_Data::Unobserved(unobserved) => {
+                Unreadable_Data::Refused(Refusal::Unobserved(unobserved))
             }
         }
     }

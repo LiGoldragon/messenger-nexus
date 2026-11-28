@@ -1,5 +1,6 @@
 Emission
 [ flow:Address
+  nexus:Unobserved
   messenger:[ Channel Subject Content ThreadId EventId Text FlowClientPath
               MatrixFailure FlowFailure ] ]
 [ PostRoot.{ Channel Subject Content }
@@ -7,11 +8,15 @@ Emission
   Deliver.{ FlowClientPath Address About Text }
   PostUnreadable.{ Channel } ]
 [ Rooting.[ Rooted.ThreadId
-            Unrooted.MatrixFailure ]
+            Unrooted.MatrixFailure
+            Unobserved ]
   Posting.[ Posted.EventId
-            Unposted.MatrixFailure ]
+            Unposted.MatrixFailure
+            Unobserved ]
   Delivery.[ Delivered
-             Undelivered.FlowFailure ]
+             Undelivered.FlowFailure
+             Unobserved ]
   Announcing.[ Posted.EventId
-               Unposted.MatrixFailure ] ]
+               Unposted.MatrixFailure
+               Unobserved ] ]
 [ About.[ Subject Outside ] ]

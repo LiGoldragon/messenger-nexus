@@ -8,12 +8,22 @@ publish = false
 
 [features]
 default = []
-datom = ["dep:datom-codec", "flow/datom"]
+datom = ["dep:datom-codec", "flow/datom", "nexus/datom", "signal/datom"]
 
 [dependencies]
 rkyv.workspace = true
 flow.workspace = true
+nexus.workspace = true
 datom-codec = { workspace = true, optional = true }
+# Registry feature closure: Cargo.nix must materialize the Nexus transitives.
+# Removing any carrier below makes the aligned base's edge check refuse.
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await-macro", "channel", "io", "sink"] }
+futures-channel = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+mio = { version = "1.2", features = ["log"] }
+# The base's datom set of signal, which the Nexus library takes without it,
+# attaches datom-codec and protos: under datom, signal is given them.
+signal = { git = "https://github.com/LiGoldragon/signal", rev = "4f5cbb9", default-features = false }
+tokio = { version = "1.53.1", default-features = false, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time", "tracing"] }
 
 [lints.rust]
 unsafe_code = "forbid"

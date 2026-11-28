@@ -34,10 +34,14 @@ executable. Open and Say post text or an image (`Image.FilePath`): an image
 is uploaded encrypted, then posted as an `m.image` event, at the root or in
 the thread. A Heard image is refused.
 
-A call that ended before its outcome was seen, and may have posted, fails
-`Unobserved`: the commander was killed by a signal, its end could not be
-awaited, or it ended with status 0 and printed no event id. The one-shot
-answers it typed, `Refused.MatrixFailure.Unobserved`. Matrix Commander prints
+An emission ends in its own outcome, or `Unobserved`, the Nexus library's
+type, beside it. A call that ended before its outcome was seen, and may have
+posted or delivered, is `Unobserved.Unanswered`: the commander or the Flow
+client was killed by a signal, the commander's end could not be awaited, or
+it ended with status 0 and printed no event id. The one-shot answers it typed,
+`Refused.Unobserved.Unanswered`. A program that did not start is the
+emission's own failure and keeps its cause: `MatrixFailure.Unstarted` or
+`FlowFailure.Unstarted`, nothing posted or sent. Matrix Commander prints
 an event id only once its post is made, so a printed event id is the post's
 however the call then ended: posted, with that id.
 

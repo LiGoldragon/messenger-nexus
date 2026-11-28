@@ -23,6 +23,7 @@ path = "src/bin/communication_meta.rs"
 [dependencies]
 messenger-core = { path = "../core", features = ["datom"] }
 rkyv.workspace = true
+nexus.workspace = true
 flow = { workspace = true, features = ["datom"] }
 datom-codec.workspace = true
 protos.workspace = true

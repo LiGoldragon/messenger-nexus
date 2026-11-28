@@ -57,6 +57,7 @@ pub enum Emission {
 pub enum Rooting_Data {
     Rooted(messenger::ThreadId),
     Unrooted(messenger::MatrixFailure),
+    Unobserved(nexus::Unobserved),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +65,7 @@ pub enum Rooting_Data {
 pub enum Posting_Data {
     Posted(messenger::EventId),
     Unposted(messenger::MatrixFailure),
+    Unobserved(nexus::Unobserved),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +73,7 @@ pub enum Posting_Data {
 pub enum Delivery_Data {
     Delivered,
     Undelivered(messenger::FlowFailure),
+    Unobserved(nexus::Unobserved),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -78,6 +81,7 @@ pub enum Delivery_Data {
 pub enum Announcing_Data {
     Posted(messenger::EventId),
     Unposted(messenger::MatrixFailure),
+    Unobserved(nexus::Unobserved),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
