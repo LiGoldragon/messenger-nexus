@@ -101,39 +101,50 @@ mod translator;
 pub use flow::Address;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Subject(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Text(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct FilePath(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct ThreadId(pub i64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct PostId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct EventId(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Homeserver(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Room(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct CommanderPath(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Content {
     Text(Text),
     Image(FilePath),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Channel {
     pub homeserver: Homeserver,
     pub room: Room,
@@ -141,6 +152,7 @@ pub struct Channel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum MatrixFailure {
     Unreachable,
     Forbidden,
@@ -150,6 +162,7 @@ pub enum MatrixFailure {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum State {
     Waiting,
     Flying,
@@ -159,6 +172,7 @@ pub enum State {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Post {
     pub post_id: PostId,
     pub content: Content,
@@ -166,6 +180,7 @@ pub struct Post {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Thread {
     pub thread_id: ThreadId,
     pub address: Address,
@@ -174,15 +189,18 @@ pub struct Thread {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Notice {
     Quiet,
     Announced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Communicator(pub Option<Address>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Configuration {
     pub channel_option: Option<Channel>,
     pub communicator: Communicator,
@@ -192,6 +210,7 @@ pub mod signal {
     use super::{Address, Content, EventId, PostId, Subject, Thread, ThreadId};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Open_Data {
         pub address: Address,
         pub subject: Subject,
@@ -199,18 +218,21 @@ pub mod signal {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Say_Data {
         pub thread_id: ThreadId,
         pub content: Content,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Heard_Data {
         pub event_id_option: Option<EventId>,
         pub content: Content,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub enum Input {
         Open(Open_Data),
         Say(Say_Data),
@@ -220,12 +242,14 @@ pub mod signal {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Opened_Data {
         pub thread_id: ThreadId,
         pub post_id: PostId,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub enum Refused_Data {
         UnknownThread(ThreadId),
         Unconfigured,
@@ -233,6 +257,7 @@ pub mod signal {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub enum Output {
         Opened(Opened_Data),
         Said(PostId),
@@ -349,16 +374,20 @@ pub mod matrix {
     pub use super::{Configuration, Notice};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Threads(pub Vec<Thread>);
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct NextThread(pub ThreadId);
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct NextPost(pub PostId);
 
     /// The whole of the Matrix file: its five records.
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
     pub struct Memory {
         pub threads: Threads,
         pub configuration: Configuration,
