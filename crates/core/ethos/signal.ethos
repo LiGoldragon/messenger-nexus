@@ -1,11 +1,11 @@
 Signal
 [ flow:Address
-  messenger:[ Subject Content ThreadId Refusal ] ]
+  messenger:[ Subject Content ThreadId EventId Refusal ] ]
 ; Tentative prototype stand-in for process-derived caller identity, ruled by Opus.
 [ Open.{ Address Subject Content }
   Say.{ ThreadId Content }
   Heard.{ Option<ThreadId> Content }
-  Unread ]
+  Unread.EventId ]
 [ Opened.ThreadId
   Said
   HeardAccepted

@@ -139,7 +139,17 @@ impl OneShot {
         Request: Composing + Into<Operation>,
         Answering: TryFrom<Outcome, Error = Unanswerable> + Datomizable + Refusable,
     {
-        let operation: Operation = Self::read::<Request>(text)?.into();
+        let request = Self::read::<Request>(text)?;
+        self.run_typed::<Request, Answering>(request)
+    }
+
+    /// The same call for a Signal input already typed: no text is read.
+    fn run_typed<Request, Answering>(&self, request: Request) -> Result<Answer, Fault>
+    where
+        Request: Into<Operation>,
+        Answering: TryFrom<Outcome, Error = Unanswerable> + Datomizable + Refusable,
+    {
+        let operation: Operation = request.into();
         let lock = StateLock::acquire(&self.state)
             .map_err(|error| Fault::State(format!("locking: {error}")))?;
         let mut messenger = Messenger {
@@ -153,6 +163,11 @@ impl OneShot {
             text: Self::write(&answer),
             refused: answer.is_refusal(),
         })
+    }
+
+    /// A call of the ordinary Signal with a typed input, as a listener makes it.
+    pub fn ordinary_input(&self, input: Input) -> Result<Answer, Fault> {
+        self.run_typed::<Input, Output>(input)
     }
 
     /// A call of the ordinary Signal, `communication`.
