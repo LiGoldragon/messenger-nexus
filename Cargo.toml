@@ -1,5 +1,8 @@
 [workspace]
 members = ["crates/core", "crates/commander"]
+# The hearing listener is built apart: its own workspace, lock and Cargo.nix, so
+# matrix-sdk and all it brings stay out of the core and its checks.
+exclude = ["crates/hearing"]
 resolver = "3"
 
 [workspace.package]
