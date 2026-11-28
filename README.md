@@ -87,7 +87,15 @@ the generated `State`, rewritten whole through a rename. Each post is one
 Matrix Commander call with `-c <state>/sending/credentials.json` and
 `-s <state>/sending/store`; a heard message is delivered by one run of the
 Flow client at `FlowClientPath`, a `MiddleAbrupt.Living` Send to the
-thread's owner or, outside every thread, to the Communicator.
+thread's owner or, outside every thread, to the Communicator. The edge is
+signal-flow's both ways: the argument is its `Input`, a `Send` whose
+`Living.{ Context Verbatim }` carries what the words were about (the
+thread's subject, or `«outside any thread»`) and his words exactly as the
+room gave them, written compact by the datom codec; the reply is decoded as
+its `Output`. An ongoing `SendAccepted` is delivered; `SendRefused`,
+`Failed` or an ended `SendAccepted` is `FlowFailure.Refused`; a reply that
+does not decode, or is no Send reply, is `FlowFailure.Unrecognised` with
+what came back.
 
 ## Tests and checks
 

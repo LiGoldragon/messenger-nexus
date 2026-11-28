@@ -16,7 +16,7 @@ use messenger_core::{
     ExitStatus, FlowFailure,
     emission::{About, Deliver_Data, Delivery_Data},
 };
-use protos::{Protosizable, ReaderBudget, Textualizable};
+use protos::{Compactable, Protosizable, ReaderBudget};
 use signal_flow::{
     Context, Input, Output, SendRequest, SendableMessage, SendableRequest,
     SendableRequest_Living_Data, Verbatim, VisibleDeliveryState, VisibleSendAcceptance,
@@ -97,12 +97,13 @@ impl FlowClient {
         })
     }
 
-    /// The one argument: the Send as datom text, written by the codec.
+    /// The one argument: the Send as datom text on one line, written by the
+    /// codec as the flow client prints its replies.
     pub fn argument(request: &Deliver_Data) -> String {
         Self::request(request)
             .datomize(Path::new())
             .protosize()
-            .textualize()
+            .compact()
     }
 
     pub fn deliver(&self, request: Deliver_Data) -> Delivery_Data {
