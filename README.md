@@ -25,12 +25,19 @@ Address, a tentative stand-in for process-derived caller identity. The meta
 Signal takes `Configure.Setting` and `Observe`, and answers `Configured`,
 `Observed.Configuration` or `Refused.Reason`. A Setting sets one value of
 the Configuration: `Homeserver`, `RoomId`, `LivingUserId`, `CommanderPath`,
-`Communicator.Address` or `FlowClientPath`.
+`Communicator.Address`, `FlowClientPath`, `CredentialsPath` or `StorePath`.
 
-A `Channel.{ Homeserver RoomId CommanderPath }` is what the room is reached
-through: the one configured part an emission to the room carries.
-`CommanderPath` (a tentative name) is the path of the Matrix Commander
-executable. Open and Say post text or an image (`Image.FilePath`): an image
+A `Place.{ PlaceName RuntimePath StatePath }` is where a Nexus is: a Nexus
+starts with one datom, its Place.
+
+A `Channel.{ Homeserver RoomId CommanderPath CredentialsPath StorePath }` is
+what the room is reached through: the configured part an emission to the
+room carries. `CommanderPath` (a tentative name) is the path of the Matrix
+Commander executable; `CredentialsPath` and `StorePath` are the sending
+device's credentials file and crypto store. They are kept in the
+Configuration, in the Memory, and reach the translator inside the emission;
+the translator keeps none of them. They may point under the State of the
+Place. Open and Say post text or an image (`Image.FilePath`): an image
 is uploaded encrypted, then posted as an `m.image` event, at the root or in
 the thread. A Heard image is refused.
 
@@ -59,35 +66,76 @@ translator that sends through Matrix Commander. Its two binaries are
 one-shot commands: one datom in, one operation, one datom out, and nothing
 runs between two calls.
 
-```sh
-communication <state> '<Signal datom>'
-communication-meta <state> '<meta Signal datom>'
+While no Nexus runs, the one datom pairs the Place with the input: a
+`OneShotInput.{ Place Input }` of the Signal, or of the meta Signal. The type
+is the one-shot's own; it falls away when a running Nexus is started with
+its Place and its CLI takes the input alone.
 
-communication-meta "$STATE" 'Configure.Communicator.{ Psyche core Fable }'
-communication "$STATE" 'Open.{ { Mind core Sol } «The reset rule» Text.«Reset.2 is published.» }'
+```sh
+communication '{ <Place> <Signal input> }'
+communication-meta '{ <Place> <meta Signal input> }'
+
+PLACE='{ «communication» «/run/user/1000/communication» «/home/li/.local/state/communication» }'
+communication-meta "{ $PLACE Configure.Communicator.{ Psyche core Fable } }"
+communication-meta "{ $PLACE Configure.CredentialsPath.«/home/li/.local/state/communication/sending/credentials.json» }"
+communication-meta "{ $PLACE Configure.StorePath.«/home/li/.local/state/communication/sending/store» }"
+communication "{ $PLACE Open.{ { Mind core Sol } «The reset rule» Text.«Reset.2 is published.» } }"
 ```
 
 Each prints the answer as a datom and ends 0, or 1 where it refuses;
 a datom that does not read, or a state that cannot be used, ends 2.
 
-The state directory a command is given is the Place, laid out so:
+What the translator keeps in the State of the Place (its `StatePath`) is:
 
 ```text
-<state>/lock                       the one lock over everything below
-<state>/memory                     the file Memory: thread records, configuration, notice
-<state>/sending/credentials.json   the sending device's credentials
-<state>/sending/store              the sending device's crypto store
-<state>/hearing/                   the hearing device's session, store and seen events
+<state>/lock     the one lock over the memory and every Matrix Commander call
+<state>/memory   the file Memory: thread records, configuration, notice
 ```
+
+The `RuntimePath` and `PlaceName` are not yet read by the one-shot. The
+sending device's credentials and store are at the configured
+`CredentialsPath` and `StorePath`: those files belong to Matrix Commander, as
+a repository belongs to git, and the translator keeps nothing of them.
 
 The lock is an exclusive `flock(2)` on `<state>/lock`, taken before the
 memory is recalled and held until the last write and the Matrix Commander
 call have ended; a second caller waits. The memory is the rkyv archive of
-the generated `State`, rewritten whole through a rename. Each post is one
-Matrix Commander call with `-c <state>/sending/credentials.json` and
-`-s <state>/sending/store`; a heard message is delivered by one run of the
+the generated `State`, rewritten whole through a rename; a memory written
+before the Configuration carried `CredentialsPath` and `StorePath` does not
+decode, and is configured anew. Each post is one Matrix Commander call with
+`--credentials=<CredentialsPath>` and `--store=<StorePath>` from the
+channel; a heard message is delivered by one run of the
 Flow client at `FlowClientPath`, a `MiddleAbrupt.Living` Send to the
 thread's owner or, outside every thread, to the Communicator.
+
+## Rulings
+
+Rulings mr54 of the Psyche seat (Fable), unreviewed by the living; where a
+ruling of that seat goes against vision:nexus:1, the vision holds. They
+replace the earlier ruling (nzvu (a)) that the translator keeps the sending
+device's credentials and store, found in its Place.
+
+- (a) One datom. A Nexus starts with one datom, its Place, typed as
+  `Place.{ PlaceName RuntimePath StatePath }`. While no Nexus runs, the
+  one-shot takes one datom pairing the Place with the input
+  (`OneShotInput`, a type of its own that falls away when a running Nexus is
+  started with its Place and its CLI takes the input alone); the same for
+  `communication-meta`. The hearing CLI likewise takes one datom, a variant
+  per subcommand and a field per argument; listening once and listening on
+  are two variants, not a boolean.
+- (b) The translator keeps nothing of its own. The credentials path and the
+  store path are in the Configuration (Settings `CredentialsPath` and
+  `StorePath`), kept in the Memory, and reach the translator inside the
+  emission (`Channel`), as homeserver, room and the commander path do; they
+  may point under the State of the Place. The files at those paths
+  (credentials, crypto store, session) belong to the Matrix client program,
+  as a repository belongs to git. `since` and `seen` are what the Nexus
+  remembers of hearing: they live in the Memory alone.
+- (c) Core and translator in one process: accepted for the prototype only.
+  This is a departure from the line that the translator is a program beside
+  the core: here the one-shot runs the core's operation and the translator's
+  Memory and Emission in one process, and the hearing listener runs them in
+  its own.
 
 ## Tests and checks
 

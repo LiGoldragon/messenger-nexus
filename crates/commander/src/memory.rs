@@ -37,6 +37,8 @@ impl FileMemory {
                 commander_path_option: None,
                 address_option: None,
                 flow_client_path_option: None,
+                credentials_path_option: None,
+                store_path_option: None,
             },
             notice: Notice::Quiet,
         }

@@ -1,9 +1,13 @@
 //! The one-shot command: one datom in, one operation, one datom out.
 //!
-//! `communication <state dir> '<Signal datom>'` and
-//! `communication-meta <state dir> '<meta Signal datom>'` each take the lock
-//! over the state, decode the datom, run one operation on the file Memory and
-//! the Commander, and print the typed answer. Nothing runs between two calls.
+//! `communication '<OneShotInput datom>'` and
+//! `communication-meta '<meta OneShotInput datom>'` each decode the one datom,
+//! which pairs the Place with the Signal input, take the lock over the State
+//! of that Place, run one operation on the file Memory and the Commander, and
+//! print the typed answer. Nothing runs between two calls.
+//!
+//! The paired input is the one-shot's while no Nexus runs; it falls away when a
+//! running Nexus is started with its Place and its CLI takes the input alone.
 
 use std::{
     ffi::OsString,
@@ -18,10 +22,13 @@ use std::{
 
 use datom_codec::{Actualizing, Budget, Composing, Datomizable, Path, Potential};
 use messenger_core::{
-    meta_signal_schema::{Input as MetaInput, Output as MetaOutput},
+    Place,
+    meta_signal_schema::{
+        Input as MetaInput, OneShotInput as MetaOneShotInput, Output as MetaOutput,
+    },
     operation::{Operation, Outcome},
     operations::{Attempting, Messenger},
-    signal::{Input, Output},
+    signal::{Input, OneShotInput, Output},
     translation::Unanswerable,
 };
 use protos::{Protosizable, ReaderBudget, Textualizable};
@@ -75,6 +82,26 @@ impl Refusable for MetaOutput {
     }
 }
 
+/// A one-shot datom: the Place it runs in, paired with the Signal input.
+pub trait Placed {
+    type Input: Into<Operation>;
+    fn into_parts(self) -> (Place, Self::Input);
+}
+
+impl Placed for OneShotInput {
+    type Input = Input;
+    fn into_parts(self) -> (Place, Input) {
+        (self.place, self.input)
+    }
+}
+
+impl Placed for MetaOneShotInput {
+    type Input = MetaInput;
+    fn into_parts(self) -> (Place, MetaInput) {
+        (self.place, self.input)
+    }
+}
+
 /// Wakes the thread that waits on a future.
 struct Parked(Thread);
 
@@ -101,6 +128,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 /// The nodes and bytes a datom may spend in reading.
 const READING_LIMIT: u32 = 1_000_000;
 
+/// The translator in one Place: the State it locks and remembers in.
 pub struct OneShot {
     state: StateDirectory,
 }
@@ -109,6 +137,13 @@ impl OneShot {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: StateDirectory::new(state),
+        }
+    }
+
+    /// The translator in the State of a Place.
+    pub fn placed(place: &Place) -> Self {
+        Self {
+            state: StateDirectory::from(place),
         }
     }
 
@@ -133,19 +168,20 @@ impl OneShot {
         signal.datomize(Path::new()).protosize().textualize()
     }
 
-    /// One call: decode, lock, run, answer. The lock is held from before the
-    /// memory is recalled until the operation, with its last write and
-    /// Matrix Commander call, has ended.
-    fn run<Request, Answering>(&self, text: &str) -> Result<Answer, Fault>
+    /// One call from its one datom: decode the Place and the input, then run
+    /// the input in that Place.
+    fn run<Call, Answering>(text: &str) -> Result<Answer, Fault>
     where
-        Request: Composing + Into<Operation>,
+        Call: Composing + Placed,
         Answering: TryFrom<Outcome, Error = Unanswerable> + Datomizable + Refusable,
     {
-        let request = Self::read::<Request>(text)?;
-        self.run_typed::<Request, Answering>(request)
+        let (place, input) = Self::read::<Call>(text)?.into_parts();
+        Self::placed(&place).run_typed::<Call::Input, Answering>(input)
     }
 
-    /// The same call for a Signal input already typed: no text is read.
+    /// One call of a Signal input already typed: lock, run, answer. The lock is
+    /// held from before the memory is recalled until the operation, with its
+    /// last write and Matrix Commander call, has ended.
     fn run_typed<Request, Answering>(&self, request: Request) -> Result<Answer, Fault>
     where
         Request: Into<Operation>,
@@ -156,7 +192,7 @@ impl OneShot {
             .map_err(|error| Fault::State(format!("locking: {error}")))?;
         let mut messenger = Messenger {
             memory: FileMemory::new(self.state.memory_path()),
-            emission: Commander::new(&self.state, &lock),
+            emission: Commander::new(&lock),
         };
         let outcome = block_on(messenger.attempt(operation));
         drop(messenger);
@@ -173,14 +209,20 @@ impl OneShot {
         self.run_typed::<Input, Output>(input)
     }
 
-    /// A call of the ordinary Signal, `communication`.
-    pub fn ordinary(&self, text: &str) -> Result<Answer, Fault> {
-        self.run::<Input, Output>(text)
+    /// A call of the meta Signal with a typed input.
+    pub fn meta_input(&self, input: MetaInput) -> Result<Answer, Fault> {
+        self.run_typed::<MetaInput, MetaOutput>(input)
     }
 
-    /// A call of the meta Signal, `communication-meta`.
-    pub fn meta(&self, text: &str) -> Result<Answer, Fault> {
-        self.run::<MetaInput, MetaOutput>(text)
+    /// A call of the ordinary Signal, `communication`: one `OneShotInput` datom.
+    pub fn ordinary(text: &str) -> Result<Answer, Fault> {
+        Self::run::<OneShotInput, Output>(text)
+    }
+
+    /// A call of the meta Signal, `communication-meta`: one meta
+    /// `OneShotInput` datom.
+    pub fn meta(text: &str) -> Result<Answer, Fault> {
+        Self::run::<MetaOneShotInput, MetaOutput>(text)
     }
 }
 
@@ -189,17 +231,17 @@ impl OneShot {
 /// the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `communication <state dir> '<Signal datom>'`
+    /// `communication '<OneShotInput datom>'`
     Ordinary,
-    /// `communication-meta <state dir> '<meta Signal datom>'`
+    /// `communication-meta '<meta OneShotInput datom>'`
     Meta,
 }
 
 impl Command {
     fn usage(self) -> &'static str {
         match self {
-            Self::Ordinary => "usage: communication <state dir> '<Signal datom>'",
-            Self::Meta => "usage: communication-meta <state dir> '<meta Signal datom>'",
+            Self::Ordinary => "usage: communication '{ <Place> <Signal input> }'",
+            Self::Meta => "usage: communication-meta '{ <Place> <meta Signal input> }'",
         }
     }
 
@@ -207,7 +249,7 @@ impl Command {
     /// printed, ending 0, or 1 where it refuses; 2 where no answer was reached.
     pub fn run(self, arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
         let arguments: Vec<OsString> = arguments.into_iter().collect();
-        let [state, datom] = arguments.as_slice() else {
+        let [datom] = arguments.as_slice() else {
             eprintln!("{}", self.usage());
             return ExitCode::from(2);
         };
@@ -215,10 +257,9 @@ impl Command {
             eprintln!("the datom is not UTF-8");
             return ExitCode::from(2);
         };
-        let one_shot = OneShot::new(state);
         let answered = match self {
-            Self::Ordinary => one_shot.ordinary(datom),
-            Self::Meta => one_shot.meta(datom),
+            Self::Ordinary => OneShot::ordinary(datom),
+            Self::Meta => OneShot::meta(datom),
         };
         match answered {
             Ok(Answer { text, refused }) => {

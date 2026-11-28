@@ -1,4 +1,4 @@
-//! `communication-meta <state dir> '<meta Signal datom>'`: the one-shot command
+//! `communication-meta '{ <Place> <meta Signal input> }'`: the one-shot command
 //! of the meta Signal.
 
 use std::process::ExitCode;

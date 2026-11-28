@@ -1,6 +1,6 @@
 Signal
 [ flow:Address
-  messenger:[ Subject Content ThreadId EventId Refusal ] ]
+  messenger:[ Subject Content ThreadId EventId Refusal Place ] ]
 ; Tentative prototype stand-in for process-derived caller identity, ruled by Opus.
 [ Open.{ Address Subject Content }
   Say.{ ThreadId Content }
@@ -11,4 +11,7 @@ Signal
   HeardAccepted
   UnreadAccepted
   Refused.Refusal ]
-[]
+; Tentative: while no Nexus runs, the one-shot is given its Place with the
+; input, one datom. This falls away when a running Nexus is started with its
+; Place and its CLI takes the input alone.
+[ OneShotInput.{ Place Input } ]

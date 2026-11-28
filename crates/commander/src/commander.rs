@@ -1,10 +1,10 @@
 //! The Emission to Matrix: each post is one typed call of Matrix Commander.
 //!
-//! The channel an emission carries names the commander executable and the room;
-//! the sending device's credentials and store are found in the state of the
-//! Place the translator was started with. The caller holds the state lock, so
-//! no second call runs on the same store, and the commander is given the locked
-//! file as its standard input, so it holds the lock to its own end.
+//! The channel an emission carries names the commander executable, the room,
+//! and the sending device's credentials and store: the translator keeps none
+//! of them. The caller holds the state lock, so no second call runs on the same
+//! store, and the commander is given the locked file as its standard input, so
+//! it holds the lock to its own end.
 //!
 //! Every value is passed joined to its long option, `--message=<text>`: a value
 //! that begins with `-` is then never read as an option.
@@ -30,7 +30,7 @@ use messenger_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{flow_client::FlowClient, lock::StateLock, state::StateDirectory};
+use crate::{flow_client::FlowClient, lock::StateLock};
 
 /// The words posted at room level when a message could not be read. Tentative.
 pub const UNREADABLE_NOTICE: &str = "A message could not be read; please say it again.";
@@ -353,27 +353,24 @@ pub fn root_text(subject: &str, text: &str) -> String {
 
 /// The Emission of the communication translator, under the lock over the state.
 pub struct Commander<'lock> {
-    credentials: PathBuf,
-    store: PathBuf,
     lock: &'lock StateLock,
     flow_client: FlowClient,
 }
 
 impl<'lock> Commander<'lock> {
-    pub fn new(state: &StateDirectory, lock: &'lock StateLock) -> Self {
+    pub fn new(lock: &'lock StateLock) -> Self {
         Self {
-            credentials: state.credentials_path(),
-            store: state.store_path(),
             lock,
             flow_client: FlowClient,
         }
     }
 
-    /// The call every use of the device begins with: its credentials and store.
+    /// The call every use of the device begins with: its credentials and
+    /// store, as the channel carries them.
     fn device_call(&self, channel: &Channel, rest: Vec<Argument>, standard_input: Option<String>) -> CommanderCall {
         let mut arguments = vec![
-            Argument::Credentials(self.credentials.clone()),
-            Argument::Store(self.store.clone()),
+            Argument::Credentials(PathBuf::from(&channel.credentials_path.0)),
+            Argument::Store(PathBuf::from(&channel.store_path.0)),
         ];
         arguments.extend(rest);
         CommanderCall {

@@ -1,7 +1,7 @@
 //! The communication translator that calls Matrix Commander.
 //!
-//! One run of the one-shot command takes the lock over the Place's state, reads
-//! one datom, runs one operation on the file Memory and the Commander, and
+//! One run of the one-shot command reads one datom, the Place paired with the
+//! Signal input, takes the lock over the State of that Place, runs one operation on the file Memory and the Commander, and
 //! prints the typed answer. No daemon holds anything between two runs.
 
 pub mod commander;
@@ -15,5 +15,5 @@ pub use commander::{Argument, Commander, CommanderCall};
 pub use flow_client::FlowClient;
 pub use lock::StateLock;
 pub use memory::FileMemory;
-pub use one_shot::{Answer, Command, Fault, OneShot};
+pub use one_shot::{Answer, Command, Fault, OneShot, Placed};
 pub use state::StateDirectory;

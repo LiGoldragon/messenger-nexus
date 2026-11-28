@@ -1,4 +1,4 @@
-//! `communication <state dir> '<Signal datom>'`: the one-shot command.
+//! `communication '{ <Place> <Signal input> }'`: the one-shot command.
 
 use std::process::ExitCode;
 

@@ -17,17 +17,28 @@ use crate::{
 
 impl Configuration {
     /// What the room is reached through, once every part of it is configured:
-    /// an emission to the room carries it, the translator keeps none.
+    /// an emission to the room carries it, the sending device's credentials
+    /// and store with it; the translator keeps none.
     pub fn channel(&self) -> Result<Channel, Refusal> {
         match (
             &self.homeserver_option,
             &self.room_id_option,
             &self.commander_path_option,
+            &self.credentials_path_option,
+            &self.store_path_option,
         ) {
-            (Some(homeserver), Some(room_id), Some(commander_path)) => Ok(Channel {
+            (
+                Some(homeserver),
+                Some(room_id),
+                Some(commander_path),
+                Some(credentials_path),
+                Some(store_path),
+            ) => Ok(Channel {
                 homeserver: homeserver.clone(),
                 room_id: room_id.clone(),
                 commander_path: commander_path.clone(),
+                credentials_path: credentials_path.clone(),
+                store_path: store_path.clone(),
             }),
             _ => Err(Refusal::Unconfigured),
         }
@@ -272,6 +283,8 @@ impl<Memory: Remembering, Emission> Configuring for Messenger<Memory, Emission> 
             Setting::CommanderPath(value) => configuration.commander_path_option = Some(value),
             Setting::Communicator(value) => configuration.address_option = Some(value),
             Setting::FlowClientPath(value) => configuration.flow_client_path_option = Some(value),
+            Setting::CredentialsPath(value) => configuration.credentials_path_option = Some(value),
+            Setting::StorePath(value) => configuration.store_path_option = Some(value),
         }
         match self.memory.replace(state) {
             Ok(()) => Configuring_Data::Configured,

@@ -16,16 +16,23 @@ Library
   ; Tentative name: the path of the matrix-commander executable.
   CommanderPath.String
   FlowClientPath.String
-  ; What the room is reached through: the one configured part an emission to
-  ; the room carries. The sending device's credentials and store are the
-  ; translator's, found in the state directory it is given.
-  Channel.{ Homeserver RoomId CommanderPath }
+  ; The sending device's credentials file and crypto store: the Matrix client
+  ; program's files, as a repository is git's; they may lie under the State of
+  ; the Place.
+  CredentialsPath.String
+  StorePath.String
+  ; What the room is reached through: the configured part an emission to the
+  ; room carries, the sending device's credentials and store with it. The
+  ; translator keeps none of it.
+  Channel.{ Homeserver RoomId CommanderPath CredentialsPath StorePath }
   Configuration.{ Option<Homeserver>
                   Option<RoomId>
                   Option<LivingUserId>
                   Option<CommanderPath>
                   Option<Address>
-                  Option<FlowClientPath> }
+                  Option<FlowClientPath>
+                  Option<CredentialsPath>
+                  Option<StorePath> }
   ; Tentative SDK failure taxonomy, ruled by Opus; no synthetic exit codes.
   MatrixFailure.[ Unreachable
                   Forbidden
@@ -50,6 +57,12 @@ Library
             UnsupportedContent
             MatrixFailure
             FlowFailure
-            Memory.Reason ] ]
+            Memory.Reason ]
+  ; Where a Nexus is: its name, its runtime directory and its state directory.
+  ; A Nexus starts with one datom, its Place.
+  PlaceName.String
+  RuntimePath.String
+  StatePath.String
+  Place.{ PlaceName RuntimePath StatePath } ]
 []
 []
