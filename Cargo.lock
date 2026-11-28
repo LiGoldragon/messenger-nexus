@@ -256,7 +256,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "organic-runtime"
 version = "0.1.0"
-source = "git+https://github.com/LiGoldragon/organic-runtime-prototype?rev=c5761a72975e36dcf60e5efc59b4436f373d2c3d#c5761a72975e36dcf60e5efc59b4436f373d2c3d"
+source = "git+https://github.com/LiGoldragon/organic-runtime-prototype?rev=cb0f07a1de1e73140af7386658b52eb04847bd0a#cb0f07a1de1e73140af7386658b52eb04847bd0a"
 dependencies = [
  "tokio",
 ]

@@ -1,9 +1,11 @@
 //! The Communication Nexus held as an organism. Generated, by hand, as
 //! ethos-zero would generate it from the four files of Proposal 9 of
 //! { Psyche messaging Fable }, every name tentative. Nothing here is written
-//! by hand in the real system: the bodies are in `bodies.rs`, and the emit of
-//! each emission, the translator's part, in `commander.rs`, where it is the
-//! Commander of the crate communication-commander. The types the Commander
+//! by hand in the real system: the bodies are in `bodies.rs`. The translator
+//! of its one end is not of the organism: whoever starts it gives it, in
+//! `Translators`, beside the seed. Here it is the `Translator` of
+//! `commander.rs`, the Commander of the crate communication-commander. The
+//! types the Commander
 //! speaks, the Channel and what it is made of, the Content and the
 //! MatrixFailure, are messenger-core's, taken here as they stand: one
 //! contract, one source.
@@ -91,7 +93,7 @@
 mod bodies;
 mod commander;
 
-pub use commander::{Translator, Unstartable};
+pub use commander::Translator;
 pub use flow::Address;
 pub use messenger_core::{
     Channel, CommanderPath, Content, FilePath, Homeserver, MatrixFailure, RoomId, Subject, Text,
@@ -266,8 +268,6 @@ pub mod signal {
 }
 
 pub mod emission {
-    use organic_runtime::Emittable;
-
     use super::{Channel, Content, EventId, MatrixFailure, PostId, Subject};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,26 +338,6 @@ pub mod emission {
         Posting(Posting_Data),
         Announcing(Announcing_Data),
     }
-
-    /// The emission PostUnreadable carries its Channel alone; its emit is
-    /// written on this type, the one emission that has no fields of its own.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PostUnreadable_Data(pub Channel);
-
-    /// Each emission is emitted by its own emit, written by hand in
-    /// `commander.rs` on the Commander.
-    impl Emittable for Input {
-        type Outcome = Output;
-        fn emit(&self) -> Output {
-            match self {
-                Input::PostRoot(post_root) => Output::Rooting(post_root.emit()),
-                Input::PostInThread(post_in_thread) => Output::Posting(post_in_thread.emit()),
-                Input::PostUnreadable(channel) => {
-                    Output::Announcing(PostUnreadable_Data(channel.clone()).emit())
-                }
-            }
-        }
-    }
 }
 
 pub mod matrix {
@@ -403,7 +383,7 @@ pub mod matrix {
 pub mod organism {
     #[cfg(feature = "trace")]
     use organic_runtime::trace::{Organ, Step, Trace, Witness};
-    use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Unobserved};
+    use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Translating, Unobserved};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
@@ -425,6 +405,13 @@ pub mod organism {
         pub emission: End<emission::Input>,
     }
 
+    /// The translators of the emitter, one for each end, given at start
+    /// beside the seed: a translator is live, not data, so it is no part of
+    /// the seed.
+    pub struct Translators<Emission> {
+        pub emission: Emission,
+    }
+
     struct Carriers {
         emission: Carrier,
     }
@@ -438,7 +425,7 @@ pub mod organism {
         EmissionUnobserved(emission::Input, Unobserved),
     }
 
-    impl Deliverable<emission::Input> for Reception {
+    impl Deliverable<emission::Input, emission::Output> for Reception {
         fn observed(outcome: emission::Output) -> Self {
             Reception::Emission(outcome)
         }
@@ -526,10 +513,15 @@ pub mod organism {
     }
 
     impl Organism {
-        pub fn start(seed: Seed) -> (Handle, Life) {
+        pub fn start<Emission>(seed: Seed, translators: Translators<Emission>) -> (Handle, Life)
+        where
+            Emission:
+                Translating<emission::Input, Outcome = emission::Output> + Send + Sync + 'static,
+        {
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
+                translators.emission,
                 sender.downgrade(),
                 #[cfg(feature = "trace")]
                 seed.trace.clone(),

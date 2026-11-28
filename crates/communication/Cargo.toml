@@ -11,7 +11,7 @@ trace = ["organic-runtime/trace"]
 datom = ["dep:datom-codec", "messenger-core/datom", "dep:protos", "flow/datom", "tokio/net", "tokio/io-util", "tokio/signal", "tokio/rt-multi-thread"]
 
 [dependencies]
-organic-runtime = { git = "https://github.com/LiGoldragon/organic-runtime-prototype", rev = "c5761a72975e36dcf60e5efc59b4436f373d2c3d" }
+organic-runtime = { git = "https://github.com/LiGoldragon/organic-runtime-prototype", rev = "cb0f07a1de1e73140af7386658b52eb04847bd0a" }
 tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros", "tracing"] }
 # Registry feature closure: the build base's set builds tokio with tracing and
 # mio with log, so Cargo.nix must resolve both.

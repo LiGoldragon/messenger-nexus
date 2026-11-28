@@ -1,6 +1,6 @@
-//! The Communication Nexus held as an organism, its emit the Commander of
-//! communication-commander, with the program it runs a fake and its state a
-//! temporary directory: nothing is posted anywhere. The fake reads its
+//! The Communication Nexus held as an organism, its translator the Commander
+//! of communication-commander, with the program it runs a fake and its state
+//! a temporary directory of each test's own: nothing is posted anywhere. The fake reads its
 //! rehearsal from the first word of the post's last line: `slow <seconds>`,
 //! `refuse`, `lose`; anything else is posted at once. It takes the post from
 //! `-m`, or from the Matrix event on its standard input with `-e -`.
@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use communication::organism::{Organism, Translators};
 use communication::signal::{Input, Open_Data, Opened_Data, Output, Refused_Data, Say_Data};
 use communication::{
     Address, Channel, CommanderPath, Communicator, Configuration, Content, EventId, Homeserver,
@@ -44,13 +45,8 @@ case "$1" in
 esac
 "##;
 
-/// The state every test's translator is started on: one temporary directory
-/// for the process, as the translator is started once in a process.
-fn state() -> StateDirectory {
-    StateDirectory::new(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("communication-state"))
-}
-
-/// One test's fake program, its record of calls, and the organism's trace.
+/// One test's fake program, its record of calls, its state, and the
+/// organism's trace.
 struct Probe {
     directory: PathBuf,
     trace: Trace,
@@ -58,7 +54,6 @@ struct Probe {
 
 impl Probe {
     fn new(name: &str) -> Self {
-        Translator::start(state().root()).expect("the translator starts on the test state");
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("the test directory is made");
@@ -71,6 +66,28 @@ impl Probe {
             directory,
             trace: Trace::default(),
         }
+    }
+
+    /// The test's own state, beside its fake: its translator's alone.
+    fn state_directory(&self) -> StateDirectory {
+        StateDirectory::new(self.directory.join("state"))
+    }
+
+    /// The test's own translator, on the test's own state.
+    fn translators(&self) -> Translators<Translator> {
+        Translators {
+            emission: Translator::new(self.state_directory().root()),
+        }
+    }
+
+    /// The organism started on the test's seed and translator.
+    fn start(
+        &self,
+    ) -> (
+        communication::organism::Handle,
+        communication::organism::Life,
+    ) {
+        Organism::start(self.seed(), self.translators())
     }
 
     fn channel(&self) -> Channel {
@@ -203,7 +220,7 @@ impl Probe {
 #[tokio::test]
 async fn open_answers_opened_before_any_outcome() {
     let probe = Probe::new("open_answers_opened_before_any_outcome");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     let asked = Instant::now();
     let opened = Probe::open(&handle, "slow 0.4").await;
     assert!(asked.elapsed() < Duration::from_millis(100));
@@ -230,7 +247,7 @@ async fn open_answers_opened_before_any_outcome() {
 #[tokio::test]
 async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
     let probe = Probe::new("rooted_sets_the_post_posted");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     Probe::open(&handle, "The reset rule is published.").await;
     let State::Posted(Some(event_id)) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
         panic!("the root was not posted");
@@ -288,7 +305,7 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
 #[tokio::test]
 async fn a_say_waits_for_its_root() {
     let probe = Probe::new("a_say_waits_for_its_root");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     // Waits, then goes.
     Probe::open(&handle, "slow 0.3").await;
     assert_eq!(
@@ -345,7 +362,7 @@ async fn a_say_waits_for_its_root() {
 #[tokio::test]
 async fn an_unobserved_root_leaves_its_thread_rootless() {
     let probe = Probe::new("an_unobserved_root_leaves_its_thread_rootless");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     let lost = Probe::open(&handle, "lose").await;
     Probe::say(&handle, lost.thread_id, "before the loss").await;
     assert_eq!(
@@ -380,7 +397,7 @@ async fn an_unobserved_root_leaves_its_thread_rootless() {
 #[tokio::test]
 async fn one_post_in_flight() {
     let probe = Probe::new("one_post_in_flight");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     let first = Probe::open(&handle, "slow 0.05 first").await;
     let second = Probe::open(&handle, "slow 0.05 second").await;
     Probe::say(&handle, first.thread_id, "slow 0.05 third").await;
@@ -418,7 +435,7 @@ async fn one_post_in_flight() {
 #[tokio::test]
 async fn unobserved_is_not_sent_twice() {
     let probe = Probe::new("unobserved_is_not_sent_twice");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     let lost = Probe::open(&handle, "lose").await;
     let next = Probe::open(&handle, "after the lost one").await;
     assert_eq!(
@@ -449,7 +466,7 @@ async fn unobserved_is_not_sent_twice() {
 #[tokio::test]
 async fn one_notice_for_what_could_not_be_read() {
     let probe = Probe::new("one_notice_for_what_could_not_be_read");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let (handle, life) = probe.start();
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
     probe.trace.reached(Probe::event(Step::Carried)).await;
@@ -479,8 +496,8 @@ async fn one_notice_for_what_could_not_be_read() {
 #[tokio::test]
 async fn an_emission_waits_for_the_state_lock() {
     let probe = Probe::new("an_emission_waits_for_the_state_lock");
-    let (handle, life) = communication::organism::Organism::start(probe.seed());
-    let held = StateLock::acquire(&state()).expect("the test holds the state lock");
+    let (handle, life) = probe.start();
+    let held = StateLock::acquire(&probe.state_directory()).expect("the test holds the state lock");
     let opened = Probe::open(&handle, "while the lock is held").await;
     probe.trace.reached(Probe::event(Step::Carrying)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -499,4 +516,36 @@ async fn an_emission_waits_for_the_state_lock() {
     ));
     assert_eq!(probe.calls().len(), 1);
     assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// Two organisms in one process, each with its own translator on its own
+/// state: a lock held over the one's state holds nothing of the other's.
+#[tokio::test]
+async fn two_translators_share_no_state() {
+    let held_probe = Probe::new("two_translators_share_no_state_held");
+    let free_probe = Probe::new("two_translators_share_no_state_free");
+    let (held_handle, held_life) = held_probe.start();
+    let (free_handle, free_life) = free_probe.start();
+    let held = StateLock::acquire(&held_probe.state_directory())
+        .expect("the test holds the one state's lock");
+    let waiting = Probe::open(&held_handle, "while its lock is held").await;
+    let going = Probe::open(&free_handle, "while the other lock is held").await;
+    assert!(matches!(
+        Probe::landed(&free_handle, going.thread_id, going.post_id).await,
+        State::Posted(Some(_))
+    ));
+    assert_eq!(
+        Probe::state(&held_handle, waiting.thread_id, waiting.post_id).await,
+        State::Flying
+    );
+    assert!(held_probe.calls().is_empty());
+    drop(held);
+    assert!(matches!(
+        Probe::landed(&held_handle, waiting.thread_id, waiting.post_id).await,
+        State::Posted(Some(_))
+    ));
+    assert_eq!(held_probe.calls().len(), 1);
+    assert_eq!(free_probe.calls().len(), 1);
+    assert_eq!(held_life.stop().await, Death::Stopped);
+    assert_eq!(free_life.stop().await, Death::Stopped);
 }
