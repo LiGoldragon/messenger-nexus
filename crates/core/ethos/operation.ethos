@@ -5,6 +5,7 @@ Operation
 [ Opening.{ Address Subject Content }
   Saying.{ ThreadId Content }
   Hearing.{ Option<ThreadId> Content }
+  Unread
   Configuring.Setting
   Observing ]
 [ Opening.[ Opened.ThreadId
@@ -13,6 +14,9 @@ Operation
            Refused.Refusal ]
   Hearing.[ Delivered
             Refused.Refusal ]
+  Unreadable.[ Announced
+               Withheld
+               Refused.Refusal ]
   Configuring.[ Configured
                 Refused.Refusal ]
   Observing.[ Observed.Configuration

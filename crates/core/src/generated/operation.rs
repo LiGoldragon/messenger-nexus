@@ -33,6 +33,7 @@ pub enum Operation {
     Opening(Operation_Opening_Data),
     Saying(Operation_Saying_Data),
     Hearing(Operation_Hearing_Data),
+    Unread,
     Configuring(meta_signal::Setting),
     Observing,
 }
@@ -60,6 +61,14 @@ pub enum Outcome_Hearing_Data {
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub enum Unreadable_Data {
+    Announced,
+    Withheld,
+    Refused(messenger::Refusal),
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Configuring_Data {
     Configured,
     Refused(messenger::Refusal),
@@ -78,6 +87,7 @@ pub enum Outcome {
     Opening(Outcome_Opening_Data),
     Saying(Outcome_Saying_Data),
     Hearing(Outcome_Hearing_Data),
+    Unreadable(Unreadable_Data),
     Configuring(Configuring_Data),
     Observing(Observing_Data),
 }

@@ -14,6 +14,10 @@ pub enum About {
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub struct PostUnreadable {}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct PostRoot_Data {
     pub subject: messenger::Subject,
     pub content: messenger::Content,
@@ -40,6 +44,7 @@ pub enum Emission {
     PostRoot(PostRoot_Data),
     PostInThread(PostInThread_Data),
     Deliver(Deliver_Data),
+    PostUnreadable(PostUnreadable),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -65,10 +70,18 @@ pub enum Delivery_Data {
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub enum Announcing_Data {
+    Posted,
+    Unposted(messenger::MatrixFailure),
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Outcome {
     Rooting(Rooting_Data),
     Posting(Posting_Data),
     Delivery(Delivery_Data),
+    Announcing(Announcing_Data),
 }
 #[rustfmt::skip]
 pub trait Emitted {
@@ -89,4 +102,8 @@ impl Emitted for PostInThread_Data {
 #[rustfmt::skip]
 impl Emitted for Deliver_Data {
     type Outcome = Delivery_Data;
+}
+#[rustfmt::skip]
+impl Emitted for PostUnreadable {
+    type Outcome = Announcing_Data;
 }

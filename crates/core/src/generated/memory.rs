@@ -10,6 +10,14 @@
 pub struct State {
     pub thread_vector: std::vec::Vec<messenger::Thread>,
     pub configuration: messenger::Configuration,
+    pub notice: Notice,
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub enum Notice {
+    Quiet,
+    Announced,
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]

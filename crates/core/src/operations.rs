@@ -4,14 +4,14 @@
 use crate::{
     Configuration, Content, Refusal, Setting, Thread,
     emission::{
-        About, Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data, Posting_Data,
-        Rooting_Data,
+        About, Announcing_Data, Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data,
+        PostUnreadable, Posting_Data, Rooting_Data,
     },
-    memory::State,
+    memory::{Notice, State},
     operation::{
         Configuring_Data, Observing_Data, Operation, Operation_Hearing_Data,
         Operation_Opening_Data, Operation_Saying_Data, Outcome, Outcome_Hearing_Data,
-        Outcome_Opening_Data, Outcome_Saying_Data,
+        Outcome_Opening_Data, Outcome_Saying_Data, Unreadable_Data,
     },
 };
 
@@ -27,6 +27,7 @@ pub trait Emitting {
     async fn post_root(&mut self, request: PostRoot_Data) -> Rooting_Data;
     async fn post_in_thread(&mut self, request: PostInThread_Data) -> Posting_Data;
     async fn deliver(&mut self, request: Deliver_Data) -> Delivery_Data;
+    async fn post_unreadable(&mut self, request: PostUnreadable) -> Announcing_Data;
 }
 
 #[allow(async_fn_in_trait)]
@@ -41,6 +42,10 @@ pub trait Saying {
 pub trait Hearing {
     async fn hear(&mut self, request: Operation_Hearing_Data) -> Outcome_Hearing_Data;
 }
+#[allow(async_fn_in_trait)]
+pub trait Unreading {
+    async fn unread(&mut self) -> Unreadable_Data;
+}
 pub trait Configuring {
     fn configure(&mut self, setting: Setting) -> Configuring_Data;
 }
@@ -49,12 +54,13 @@ pub trait Observing {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Attempting: Opening + Saying + Hearing + Configuring + Observing {
+pub trait Attempting: Opening + Saying + Hearing + Unreading + Configuring + Observing {
     async fn attempt(&mut self, operation: Operation) -> Outcome {
         match operation {
             Operation::Opening(request) => Outcome::Opening(self.open(request).await),
             Operation::Saying(request) => Outcome::Saying(self.say(request).await),
             Operation::Hearing(request) => Outcome::Hearing(self.hear(request).await),
+            Operation::Unread => Outcome::Unreadable(self.unread().await),
             Operation::Configuring(setting) => Outcome::Configuring(self.configure(setting)),
             Operation::Observing => match self.observe() {
                 Ok(configuration) => Outcome::Observing(Observing_Data::Observed(configuration)),
@@ -147,13 +153,21 @@ impl<Memory: Remembering, Emission: Emitting> Saying for Messenger<Memory, Emiss
 
 impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emission> {
     async fn hear(&mut self, request: Operation_Hearing_Data) -> Outcome_Hearing_Data {
+        // Any admitted Heard lifts the unreadable-notice rule, before delivery:
+        // the living did speak, whatever becomes of the message.
+        let mut state = match self.memory.recall() {
+            Ok(state) => state,
+            Err(refusal) => return Outcome_Hearing_Data::Refused(refusal),
+        };
+        if state.notice == Notice::Announced {
+            state.notice = Notice::Quiet;
+            if let Err(refusal) = self.memory.replace(state.clone()) {
+                return Outcome_Hearing_Data::Refused(refusal);
+            }
+        }
         let text = match request.content {
             Content::Text(text) => text,
             Content::Image(_) => return Outcome_Hearing_Data::Refused(Refusal::UnsupportedContent),
-        };
-        let state = match self.memory.recall() {
-            Ok(state) => state,
-            Err(refusal) => return Outcome_Hearing_Data::Refused(refusal),
         };
         if state.configuration.flow_client_path_option.is_none() {
             return Outcome_Hearing_Data::Refused(Refusal::Unconfigured);
@@ -187,6 +201,38 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
             Delivery_Data::Delivered => Outcome_Hearing_Data::Delivered,
             Delivery_Data::Undelivered(failure) => {
                 Outcome_Hearing_Data::Refused(Refusal::FlowFailure(failure))
+            }
+        }
+    }
+}
+
+impl<Memory: Remembering, Emission: Emitting> Unreading for Messenger<Memory, Emission> {
+    async fn unread(&mut self) -> Unreadable_Data {
+        let mut state = match self.memory.recall() {
+            Ok(state) => state,
+            Err(refusal) => return Unreadable_Data::Refused(refusal),
+        };
+        if state.notice == Notice::Announced {
+            return Unreadable_Data::Withheld;
+        }
+        let configuration = &state.configuration;
+        if configuration.homeserver_option.is_none()
+            || configuration.room_id_option.is_none()
+            || configuration.credential_path_option.is_none()
+            || configuration.crypto_store_path_option.is_none()
+        {
+            return Unreadable_Data::Refused(Refusal::Unconfigured);
+        }
+        match self.emission.post_unreadable(PostUnreadable {}).await {
+            Announcing_Data::Posted => {
+                state.notice = Notice::Announced;
+                match self.memory.replace(state) {
+                    Ok(()) => Unreadable_Data::Announced,
+                    Err(refusal) => Unreadable_Data::Refused(refusal),
+                }
+            }
+            Announcing_Data::Unposted(failure) => {
+                Unreadable_Data::Refused(Refusal::MatrixFailure(failure))
             }
         }
     }

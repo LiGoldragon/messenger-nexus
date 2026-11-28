@@ -3,11 +3,14 @@ Emission
   messenger:[ Subject Content ThreadId Text MatrixFailure FlowFailure ] ]
 [ PostRoot.{ Subject Content }
   PostInThread.{ ThreadId Content }
-  Deliver.{ Address About Text } ]
+  Deliver.{ Address About Text }
+  PostUnreadable ]
 [ Rooting.[ Rooted.ThreadId
             Unrooted.MatrixFailure ]
   Posting.[ Posted
             Unposted.MatrixFailure ]
   Delivery.[ Delivered
-             Undelivered.FlowFailure ] ]
+             Undelivered.FlowFailure ]
+  Announcing.[ Posted
+               Unposted.MatrixFailure ] ]
 [ About.[ Subject Outside ] ]
