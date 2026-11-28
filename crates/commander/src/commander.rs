@@ -30,7 +30,12 @@ use messenger_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{flow_client::FlowClient, lock::StateLock, state::StateDirectory};
+use crate::{
+    flow_client::FlowClient,
+    lock::StateLock,
+    state::StateDirectory,
+    time_limit::{Bounded, TimeLimit},
+};
 
 /// The words posted at room level when a message could not be read. Tentative.
 pub const UNREADABLE_NOTICE: &str = "A message could not be read; please say it again.";
@@ -98,28 +103,31 @@ impl CommanderCall {
 
     /// Runs the call with the locked file as its standard input: the commander
     /// holds the lock until it ends, whether or not this process outlives it.
-    fn run(&self, lock: &StateLock) -> Result<Ended, MatrixFailure> {
+    /// Past the time limit it is killed and awaited, so the lock is let go
+    /// only once it is gone, and its end is Unobserved: it may have posted.
+    fn run(&self, lock: &StateLock, limit: TimeLimit) -> Result<Ended, MatrixFailure> {
         let input = lock
             .standard_input(self.standard_input.as_deref().unwrap_or_default())
             .map_err(|error| {
                 MatrixFailure::Other(format!("the commander's input could not be written: {error}"))
             })?;
-        let child = Command::new(&self.program)
-            .args(self.words())
-            .stdin(Stdio::from(input))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
-                MatrixFailure::Other(format!(
-                    "the commander {} did not start: {error}",
-                    self.program.display()
-                ))
-            })?;
-        // A commander whose end cannot be awaited may have posted.
-        let output = child
-            .wait_with_output()
-            .map_err(|_| MatrixFailure::Unobserved)?;
+        let mut command = Command::new(&self.program);
+        command.args(self.words()).stdin(Stdio::from(input));
+        let waiting = limit.run(command).map_err(|error| {
+            MatrixFailure::Other(format!(
+                "the commander {} did not start: {error}",
+                self.program.display()
+            ))
+        })?;
+        // A commander whose end cannot be awaited, or that outlived its
+        // limit and was killed, may have posted.
+        let output = match waiting.wait() {
+            Ok(Bounded::Ended(output)) => output,
+            Ok(Bounded::Expired) | Err(_) => {
+                let _ = lock.empty();
+                return Err(MatrixFailure::Unobserved);
+            }
+        };
         // What it was told has been read; emptying the file only keeps it off
         // the disk, and the call's end stands whether or not that succeeds.
         let _ = lock.empty();
@@ -131,8 +139,8 @@ impl CommanderCall {
     }
 
     /// The standard output of the call, if it ended with status 0.
-    fn standard_output(&self, lock: &StateLock) -> Result<String, MatrixFailure> {
-        self.run(lock)?.standard_output()
+    fn standard_output(&self, lock: &StateLock, limit: TimeLimit) -> Result<String, MatrixFailure> {
+        self.run(lock, limit)?.standard_output()
     }
 
     /// The event id of the post, from the first output line that is a JSON
@@ -140,8 +148,8 @@ impl CommanderCall {
     /// made, so a printed event id is the post's, however the call then ended.
     /// Without one, status 0 or a kill leaves the post possibly made:
     /// Unobserved.
-    fn posted_event_id(&self, lock: &StateLock) -> Result<EventId, MatrixFailure> {
-        let ended = self.run(lock)?;
+    fn posted_event_id(&self, lock: &StateLock, limit: TimeLimit) -> Result<EventId, MatrixFailure> {
+        let ended = self.run(lock, limit)?;
         match event_id(&ended.standard_output) {
             Some(event_id) => Ok(EventId(event_id)),
             None => {
@@ -153,8 +161,8 @@ impl CommanderCall {
 
     /// The content URI and decryption keys of an upload. Nothing is posted by
     /// an upload, so a failure here leaves the room as it was.
-    fn uploaded(&self, lock: &StateLock) -> Result<Upload, MatrixFailure> {
-        let output = self.standard_output(lock)?;
+    fn uploaded(&self, lock: &StateLock, limit: TimeLimit) -> Result<Upload, MatrixFailure> {
+        let output = self.standard_output(lock, limit)?;
         Upload::from_output(&output).ok_or_else(|| {
             MatrixFailure::Other(
                 "the commander ended its upload with status 0 and printed no content URI and decryption keys"
@@ -357,6 +365,7 @@ pub struct Commander<'lock> {
     store: PathBuf,
     lock: &'lock StateLock,
     flow_client: FlowClient,
+    time_limit: TimeLimit,
 }
 
 impl<'lock> Commander<'lock> {
@@ -365,7 +374,18 @@ impl<'lock> Commander<'lock> {
             credentials: state.credentials_path(),
             store: state.store_path(),
             lock,
-            flow_client: FlowClient,
+            flow_client: FlowClient::default(),
+            time_limit: TimeLimit::default(),
+        }
+    }
+
+    /// The same Emission with another time limit for each subprocess: the
+    /// commander's calls and the Flow client's.
+    pub fn with_time_limit(self, time_limit: TimeLimit) -> Self {
+        Self {
+            flow_client: FlowClient::new(time_limit),
+            time_limit,
+            ..self
         }
     }
 
@@ -409,9 +429,9 @@ impl<'lock> Commander<'lock> {
                 vec![Argument::Upload(image.path.clone()), Argument::JsonOutput],
                 None,
             )
-            .uploaded(self.lock)?;
+            .uploaded(self.lock, self.time_limit)?;
         self.event_call(channel, image_event(&upload, &image, place))
-            .posted_event_id(self.lock)
+            .posted_event_id(self.lock, self.time_limit)
     }
 }
 
@@ -428,7 +448,7 @@ impl Emitting for Commander<'_> {
                     ],
                     None,
                 )
-                .posted_event_id(self.lock),
+                .posted_event_id(self.lock, self.time_limit),
             Content::Image(path) => {
                 self.post_image(&request.channel, path, ImagePlace::Root(&request.subject))
             }
@@ -443,7 +463,7 @@ impl Emitting for Commander<'_> {
         let posted = match &request.content {
             Content::Text(text) => self
                 .event_call(&request.channel, thread_event(&request.thread_id, &text.0))
-                .posted_event_id(self.lock),
+                .posted_event_id(self.lock, self.time_limit),
             Content::Image(path) => {
                 self.post_image(&request.channel, path, ImagePlace::InThread(&request.thread_id))
             }
@@ -468,7 +488,7 @@ impl Emitting for Commander<'_> {
             ],
             None,
         );
-        match call.posted_event_id(self.lock) {
+        match call.posted_event_id(self.lock, self.time_limit) {
             Ok(event_id) => Announcing_Data::Posted(event_id),
             Err(failure) => Announcing_Data::Unposted(failure),
         }

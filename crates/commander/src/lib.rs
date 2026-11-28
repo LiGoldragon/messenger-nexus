@@ -10,6 +10,7 @@ pub mod lock;
 pub mod memory;
 pub mod one_shot;
 pub mod state;
+pub mod time_limit;
 
 pub use commander::{Argument, Commander, CommanderCall};
 pub use flow_client::FlowClient;
@@ -17,3 +18,4 @@ pub use lock::StateLock;
 pub use memory::FileMemory;
 pub use one_shot::{Answer, Command, Fault, OneShot};
 pub use state::StateDirectory;
+pub use time_limit::{SUBPROCESS_TIME_LIMIT, TimeLimit};

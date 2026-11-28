@@ -21,6 +21,8 @@ use messenger_core::{
 };
 use protos::{Protosizable, Textualizable};
 
+use crate::time_limit::{Bounded, TimeLimit, Waiting};
+
 /// What a message heard outside every thread is said to be about. Tentative.
 pub const OUTSIDE_ANY_THREAD: &str = "outside any thread";
 
@@ -105,10 +107,17 @@ impl Reply {
     }
 }
 
+/// The Flow client's edge, each run bounded by its time limit.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FlowClient;
+pub struct FlowClient {
+    time_limit: TimeLimit,
+}
 
 impl FlowClient {
+    pub fn new(time_limit: TimeLimit) -> Self {
+        Self { time_limit }
+    }
+
     /// A string as datom text: always in guillemets, escaped by the codec.
     fn guillemets(content: &str) -> String {
         Datom {
@@ -138,11 +147,19 @@ impl FlowClient {
         )
     }
 
+    /// Runs the client within its time limit. Past it the client is killed
+    /// and awaited: the Send may have been admitted, and the end is
+    /// `Signalled`, as for any client a signal ended.
     pub fn deliver(&self, request: Deliver_Data) -> Delivery_Data {
-        let output = Command::new(&request.flow_client_path.0)
-            .arg(Self::argument(&request))
-            .stdin(Stdio::null())
-            .output();
+        let mut command = Command::new(&request.flow_client_path.0);
+        command.arg(Self::argument(&request)).stdin(Stdio::null());
+        let output = match self.time_limit.run(command).map(Waiting::wait) {
+            Err(error) => Err(error),
+            Ok(Ok(Bounded::Ended(output))) => Ok(output),
+            Ok(Ok(Bounded::Expired) | Err(_)) => {
+                return Delivery_Data::Undelivered(FlowFailure::Signalled);
+            }
+        };
         match output {
             Err(error) => Delivery_Data::Undelivered(FlowFailure::Unstarted(error.to_string())),
             Ok(output) if !output.status.success() => {
