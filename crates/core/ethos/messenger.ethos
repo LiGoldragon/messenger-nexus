@@ -15,7 +15,7 @@ Library
   FlowClientPath.String
   ; What the room is reached through: the one configured part an emission to
   ; the room carries. The sending device's credentials and store are the
-  ; translator's, found in its Place.
+  ; translator's, found in the state directory it is given.
   Channel.{ Homeserver RoomId CommanderPath }
   Configuration.{ Option<Homeserver>
                   Option<RoomId>
@@ -40,10 +40,6 @@ Library
             UnsupportedContent
             MatrixFailure
             FlowFailure
-            Memory.Reason ]
-  PlaceName.String
-  RuntimePath.String
-  StatePath.String
-  Place.{ PlaceName RuntimePath StatePath } ]
+            Memory.Reason ] ]
 []
 []
