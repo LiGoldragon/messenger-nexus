@@ -6,12 +6,13 @@ use communication_commander::OneShot;
 use matrix_sdk::{
     Client, Room,
     config::SyncSettings,
+    event_handler::EventHandlerHandle,
     ruma::{
         OwnedRoomId, RoomAliasId,
         events::room::{encrypted::OriginalSyncRoomEncryptedEvent, message::OriginalSyncRoomMessageEvent},
     },
 };
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
     encryption_settings, log,
@@ -95,8 +96,7 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
         .room_id;
     log(format!("listening as {own_user} on device {device} in {room_id}"));
 
-    let (sender, mut receiver) = unbounded_channel::<Observed>();
-    install_handlers(&client, &room_id, &sender);
+    let (handlers, mut receiver) = Handlers::install(&client, &room_id);
     client.encryption().wait_for_e2ee_initialization_tasks().await;
 
     let mut processor = Processor::new(
@@ -115,7 +115,9 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
                 "this account has not joined {room_id}: it joins no room by itself"
             )));
         }
-        drop(sender);
+        // The sync has run its handlers; removing them drops the last senders,
+        // so the channel closes once what they sent is drained.
+        handlers.remove(&client);
         while let Some(observed) = receiver.recv().await {
             processor.process(&observed);
         }
@@ -127,35 +129,61 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     settled
 }
 
-fn install_handlers(client: &Client, room_id: &OwnedRoomId, sender: &UnboundedSender<Observed>) {
-    {
-        let (sender, wanted) = (sender.clone(), room_id.clone());
-        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
-            let (sender, wanted) = (sender.clone(), wanted.clone());
-            async move {
-                if room.room_id() == wanted {
-                    let _ = sender.send(Observed::from_message(&event));
+/// The two event handlers that send what they hear in one room down a channel.
+///
+/// Each handler the client holds keeps a sender of that channel, so the channel
+/// closes only when the handlers are removed: [`Handlers::remove`] removes them
+/// and drops the sender kept here.
+pub struct Handlers {
+    handles: Vec<EventHandlerHandle>,
+    sender: UnboundedSender<Observed>,
+}
+
+impl Handlers {
+    pub fn install(client: &Client, room_id: &OwnedRoomId) -> (Self, UnboundedReceiver<Observed>) {
+        let (sender, receiver) = unbounded_channel::<Observed>();
+        let message = {
+            let (sender, wanted) = (sender.clone(), room_id.clone());
+            client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
+                let (sender, wanted) = (sender.clone(), wanted.clone());
+                async move {
+                    if room.room_id() == wanted {
+                        let _ = sender.send(Observed::from_message(&event));
+                    }
                 }
-            }
-        });
+            })
+        };
+        let encrypted = {
+            let (sender, wanted) = (sender.clone(), room_id.clone());
+            client.add_event_handler(move |event: OriginalSyncRoomEncryptedEvent, room: Room| {
+                let (sender, wanted) = (sender.clone(), wanted.clone());
+                async move {
+                    if room.room_id() == wanted {
+                        let _ = sender.send(Observed::from_encrypted(&event));
+                    }
+                }
+            })
+        };
+        let handlers = Self {
+            handles: vec![message, encrypted],
+            sender,
+        };
+        (handlers, receiver)
     }
-    {
-        let (sender, wanted) = (sender.clone(), room_id.clone());
-        client.add_event_handler(move |event: OriginalSyncRoomEncryptedEvent, room: Room| {
-            let (sender, wanted) = (sender.clone(), wanted.clone());
-            async move {
-                if room.room_id() == wanted {
-                    let _ = sender.send(Observed::from_encrypted(&event));
-                }
-            }
-        });
+
+    /// Removes the handlers from the client, and with them every sender.
+    pub fn remove(self, client: &Client) {
+        for handle in self.handles {
+            client.remove_event_handler(handle);
+        }
+        drop(self.sender);
     }
 }
 
 /// The long sync, processed event by event, until interrupted or the sync ends.
 async fn sync_and_process(
     client: &Client,
-    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Observed>,
+    receiver: &mut UnboundedReceiver<Observed>,
     processor: &mut Processor,
 ) -> Result<(), Stop> {
     let syncing = client.sync(SyncSettings::default());
