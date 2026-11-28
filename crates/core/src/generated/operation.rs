@@ -33,7 +33,7 @@ pub enum Operation {
     Opening(Operation_Opening_Data),
     Saying(Operation_Saying_Data),
     Hearing(Operation_Hearing_Data),
-    Unread,
+    Unread(messenger::EventId),
     Configuring(meta_signal::Setting),
     Observing,
 }

@@ -33,7 +33,7 @@ pub enum Input {
     Open(Open_Data),
     Say(Say_Data),
     Heard(Heard_Data),
-    Unread,
+    Unread(messenger::EventId),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ pub trait Answering {
     fn open(&self, open: &Open_Data) -> std::result::Result<messenger::ThreadId, Output>;
     fn say(&self, say: &Say_Data) -> std::result::Result<(), Output>;
     fn heard(&self, heard: &Heard_Data) -> std::result::Result<(), Output>;
-    fn unread(&self) -> std::result::Result<(), Output>;
+    fn unread(&self, event_id: &messenger::EventId) -> std::result::Result<(), Output>;
 }
 #[rustfmt::skip]
 pub trait Answerable {
@@ -74,9 +74,9 @@ impl Answerable for Input {
                     .heard(carried)
                     .map_or_else(|refusal| refusal, |()| Output::HeardAccepted)
             }
-            Input::Unread => {
+            Input::Unread(carried) => {
                 nexus
-                    .unread()
+                    .unread(carried)
                     .map_or_else(|refusal| refusal, |()| Output::UnreadAccepted)
             }
         }

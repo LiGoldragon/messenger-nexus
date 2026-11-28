@@ -67,6 +67,7 @@ The state directory a command is given is the Place, laid out so:
 <state>/memory                     the file Memory: thread records, configuration, notice
 <state>/sending/credentials.json   the sending device's credentials
 <state>/sending/store              the sending device's crypto store
+<state>/hearing/                   the hearing device's session, store and seen events
 ```
 
 The lock is an exclusive `flock(2)` on `<state>/lock`, taken before the
@@ -87,8 +88,45 @@ pinned to a commit of this repository. Here, `nix flake check` (or
 checks the build base gives (`cargo-nix`, `crate-versions`,
 `crate-features`) and `ethos-generated`.
 
-## Hearing
+## The hearing listener
 
-Sending works through Matrix Commander. Hearing, which receives decrypted
-room messages and forms `Heard` and `Unread`, is being built on matrix-sdk
-on its own branch.
+`crates/hearing` (package `communication-hearing`) is the hearing side of the
+Communication Nexus: a matrix-sdk 0.19.1 device named "Communication Nexus
+hearing" that turns what it hears in one room into the core's Signal inputs
+`Heard` and `Unread`. It is built apart: excluded from the workspace, with its
+own `Cargo.lock` and `Cargo.nix`, and a flake package of its own,
+`nix build .#communication-hearing`, that uses the build base's toolchain and
+crate overrides but none of its crate sets, feature sets or checks. matrix-sdk
+and all it brings are in that crate alone; the core's checks do not see them.
+
+```sh
+communication-hearing login <state> <homeserver URL> <passphrase entry>
+communication-hearing listen <state> <room alias> [--once]
+```
+
+`login` is the legacy SSO login. It opens no browser: it writes the SSO URL to
+`<state>/hearing/sso-url` (mode 600) and waits for the redirect on the sdk's
+local server. The sqlite store at `<state>/hearing/store` is encrypted with a
+passphrase the program reads by running `gopass show -o <passphrase entry>`;
+the entry's name is kept in `session.json`, the passphrase is never printed.
+`login` refuses where a session or a store stands.
+
+`listen` restores the session, resolves the alias, and syncs (`--once`: one
+sync, then exit). It hears each `m.room.message` of that room from a sender
+other than its own user, with the thread root from an `m.thread` relation,
+and each event it cannot decrypt as `Unread` with the event id; each is run
+through the core operation in this process by the commander crate's
+`OneShot::ordinary_input`, under the state lock. Nothing older than the login
+is heard (a new device's first sync carries the room's history), edits and
+images are skipped for now, and an event admitted is remembered in
+`<state>/hearing/seen`, one line per event id and kind, only once the operation
+accepted it. It logs event ids and outcomes to standard error, never bodies.
+
+Cross-signing is never created and recovery is never set up: see the module
+documentation of `crates/hearing/src/lib.rs` for the places where the library
+may stop and ask. The run ends with status 3 and a plain message if a
+homeserver answers with interactive authentication.
+
+The unit tests need no network. matrix-sdk's sqlite store links the system
+`libsqlite3`, so they run in the dev shell with sqlite on the library path:
+`cd crates/hearing && cargo test`.

@@ -1,0 +1,33 @@
+[package]
+name = "communication-hearing"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/LiGoldragon/messenger-nexus"
+publish = false
+
+# The hearing side of the Communication Nexus: a matrix-sdk listener, a device
+# of its own, that turns what it hears in one room into the core's Signal
+# inputs Heard and Unread. Its own workspace, lock and Cargo.nix, so matrix-sdk
+# and everything it brings stay out of the core and its checks.
+[workspace]
+
+[lib]
+name = "communication_hearing"
+path = "src/lib.rs"
+
+[[bin]]
+name = "communication-hearing"
+path = "src/main.rs"
+
+[dependencies]
+messenger-core = { path = "../core", features = ["datom"] }
+communication-commander = { path = "../commander" }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "rustls-aws-lc-rs", "sso-login"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "process", "sync", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused = { level = "warn", priority = -1 }

@@ -2,7 +2,7 @@
 //! belong to the translator; operations receive only admitted `Heard` content.
 
 use crate::{
-    Channel, Configuration, Content, Refusal, Setting, Thread,
+    Channel, Configuration, Content, EventId, Refusal, Setting, Thread,
     emission::{
         About, Announcing_Data, Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data,
         PostUnreadable_Data, Posting_Data, Rooting_Data,
@@ -63,7 +63,9 @@ pub trait Hearing {
 }
 #[allow(async_fn_in_trait)]
 pub trait Unreading {
-    async fn unread(&mut self) -> Unreadable_Data;
+    /// The event id names the message that could not be read; the notice is
+    /// one for the whole room, so the id does not reach the Emission.
+    async fn unread(&mut self, event_id: EventId) -> Unreadable_Data;
 }
 pub trait Configuring {
     fn configure(&mut self, setting: Setting) -> Configuring_Data;
@@ -79,7 +81,7 @@ pub trait Attempting: Opening + Saying + Hearing + Unreading + Configuring + Obs
             Operation::Opening(request) => Outcome::Opening(self.open(request).await),
             Operation::Saying(request) => Outcome::Saying(self.say(request).await),
             Operation::Hearing(request) => Outcome::Hearing(self.hear(request).await),
-            Operation::Unread => Outcome::Unreadable(self.unread().await),
+            Operation::Unread(event_id) => Outcome::Unreadable(self.unread(event_id).await),
             Operation::Configuring(setting) => Outcome::Configuring(self.configure(setting)),
             Operation::Observing => match self.observe() {
                 Ok(configuration) => Outcome::Observing(Observing_Data::Observed(configuration)),
@@ -225,7 +227,7 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
 }
 
 impl<Memory: Remembering, Emission: Emitting> Unreading for Messenger<Memory, Emission> {
-    async fn unread(&mut self) -> Unreadable_Data {
+    async fn unread(&mut self, _event_id: EventId) -> Unreadable_Data {
         let mut state = match self.memory.recall() {
             Ok(state) => state,
             Err(refusal) => return Unreadable_Data::Refused(refusal),

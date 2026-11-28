@@ -29,7 +29,7 @@ impl From<Input> for Operation {
                 thread_id_option: heard.thread_id_option,
                 content: heard.content,
             }),
-            Input::Unread => Operation::Unread,
+            Input::Unread(event_id) => Operation::Unread(event_id),
         }
     }
 }

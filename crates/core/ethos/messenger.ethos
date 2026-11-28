@@ -4,6 +4,8 @@ Library
   Text.String
   FilePath.String
   ThreadId.String
+  ; Tentative name: the Matrix event id of a message that could not be read.
+  EventId.String
   Content.[ Text
             Image.FilePath ]
   Thread.{ ThreadId Address Subject }
