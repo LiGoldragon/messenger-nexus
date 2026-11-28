@@ -31,7 +31,6 @@ pub mod listen;
 pub mod login;
 pub mod saved;
 pub mod secret;
-pub mod seen;
 pub mod state;
 pub mod stop;
 pub mod translation;

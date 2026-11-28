@@ -1,6 +1,16 @@
 Memory
-[ messenger:[ Thread Configuration Reason ] ]
-[ State.{ Vector<Thread> Configuration Notice }
+[ messenger:[ Thread Configuration Reason EventId ] ]
+[ State.{ Vector<Thread> Configuration Notice Hearing }
   Notice.[ Quiet Announced ]
+  ; What the Nexus remembers of hearing, here alone: the time from which it
+  ; hears, and every event already admitted.
+  Hearing.{ Option<Since> Vector<Admitted> }
+  ; Tentative: the unix milliseconds of the hearing device's login; nothing
+  ; older is heard.
+  Since.Integer
+  ; What an event was admitted as. One event may be unread first and heard
+  ; later, when its key arrives, so each admission is its own.
+  Admission.[ Heard Unread ]
+  Admitted.{ Admission EventId }
   Change.[ Succeeded
            Failed.Reason ] ]

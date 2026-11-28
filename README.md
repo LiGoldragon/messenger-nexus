@@ -157,28 +157,38 @@ own `Cargo.lock` and `Cargo.nix`, and a flake package of its own,
 crate overrides but none of its crate sets, feature sets or checks. matrix-sdk
 and all it brings are in that crate alone; the core's checks do not see them.
 
+It takes one datom, a `HearingCommand` (`crates/core/ethos/hearing-command.ethos`,
+tentative): a variant per subcommand and a field per argument, the Place
+first. Listening once and listening on are two variants.
+
 ```sh
-communication-hearing login <state> <homeserver URL> <passphrase entry>
-communication-hearing listen <state> <room alias> [--once]
+communication-hearing 'Login.{ <Place> «<homeserver URL>» «<passphrase entry>» }'
+communication-hearing 'ListenOnce.{ <Place> «<room alias>» }'
+communication-hearing 'ListenOn.{ <Place> «<room alias>» }'
 ```
 
-`login` is the legacy SSO login. It opens no browser: it writes the SSO URL to
+`<state>` below is the `StatePath` of the Place. `Login` is the legacy SSO
+login. It opens no browser: it writes the SSO URL to
 `<state>/hearing/sso-url` (mode 600) and waits for the redirect on the sdk's
 local server. The sqlite store at `<state>/hearing/store` is encrypted with a
 passphrase the program reads by running `gopass show -o <passphrase entry>`;
 the entry's name is kept in `session.json`, the passphrase is never printed.
-`login` refuses where a session or a store stands.
+`Login` refuses where a session or a store stands. The login's time is
+remembered in the Memory (`Hearing.{ Option<Since> Vector<Admitted> }`).
 
-`listen` restores the session, resolves the alias, and syncs (`--once`: one
-sync, then exit). It hears each `m.room.message` of that room from a sender
+`ListenOnce` and `ListenOn` restore the session, resolve the alias, and sync
+(`ListenOnce`: one sync, then exit). It hears each `m.room.message` of that room from a sender
 other than its own user, with the thread root from an `m.thread` relation,
 and each event it cannot decrypt as `Unread` with the event id; each is run
 through the core operation in this process by the commander crate's
 `OneShot::ordinary_input`, under the state lock. Nothing older than the login
 is heard (a new device's first sync carries the room's history), edits and
-images are skipped for now, and an event admitted is remembered in
-`<state>/hearing/seen`, one line per event id and kind, only once the operation
-accepted it. It logs event ids and outcomes to standard error, never bodies.
+images are skipped for now, and an event admitted is remembered in the
+Memory, as heard or as unread, only once the operation accepted it. Whether the
+Memory has admitted an event already is asked, the input run, and the admission
+remembered, under the one lock of that call (`OneShot::admit`). Tentative: the
+hearing translator writes this part of the Memory itself, beside the core's
+operations, in the one process of ruling (c). It logs event ids and outcomes to standard error, never bodies.
 
 Cross-signing is never created and recovery is never set up: see the module
 documentation of `crates/hearing/src/lib.rs` for the places where the library

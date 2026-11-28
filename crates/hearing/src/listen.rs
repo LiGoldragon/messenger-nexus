@@ -1,8 +1,9 @@
-//! `communication-hearing listen <state> <room alias> [--once]`.
+//! `communication-hearing 'ListenOnce.{ <Place> «<room alias>» }'` and
+//! `communication-hearing 'ListenOn.{ <Place> «<room alias>» }'`.
 
 use std::{path::Path, time::Duration};
 
-use communication_commander::OneShot;
+use communication_commander::{Admitting, OneShot};
 use matrix_sdk::{
     Client, Room,
     config::SyncSettings,
@@ -16,28 +17,32 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
     encryption_settings, log,
-    saved::{Saved, read_since},
+    saved::Saved,
     secret::SecretEntry,
-    seen::Seen,
     state::HearingDirectory,
     stop::Stop,
     translation::{Observed, Translator, Verdict},
 };
 
+/// How long a listener listens: one sync, or until it is interrupted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listening {
+    Once,
+    On,
+}
+
 /// Runs each event's input through the core operation, in this process, by the
-/// commander crate's one-shot under the state lock, and remembers what was
-/// admitted.
+/// commander crate's one-shot under the state lock; the Memory remembers what
+/// was admitted, under the same lock.
 pub struct Processor {
     translator: Translator,
-    seen: Seen,
     one_shot: OneShot,
 }
 
 impl Processor {
-    pub fn new(translator: Translator, seen: Seen, one_shot: OneShot) -> Self {
+    pub fn new(translator: Translator, one_shot: OneShot) -> Self {
         Self {
             translator,
-            seen,
             one_shot,
         }
     }
@@ -45,30 +50,32 @@ impl Processor {
     /// Logs the event id and the outcome, never a message body.
     pub fn process(&mut self, observed: &Observed) {
         let id = &observed.event_id.0;
-        match self.translator.translate(observed, &self.seen) {
+        match self.translator.translate(observed) {
             Verdict::Skip(why) => log(format!("{id}: skipped, {why:?}")),
-            Verdict::Admit(admitted) => match self.one_shot.ordinary_input(admitted.input) {
-                Ok(answer) => {
-                    log(format!("{id}: {:?} -> {}", admitted.key.admission, answer.text));
-                    if !answer.refused
-                        && let Err(error) = self.seen.record(&admitted.key)
-                    {
-                        log(format!("{id}: the seen file was not written: {error}"));
-                    }
+            Verdict::Admit(admitted) => {
+                let admission = admitted.admitted.admission.clone();
+                match self.one_shot.admit(admitted.admitted, admitted.input) {
+                    Ok(Admitting::AlreadyAdmitted) => log(format!("{id}: skipped, already admitted")),
+                    Ok(Admitting::Answered(answer)) => log(format!("{id}: {admission:?} -> {}", answer.text)),
+                    Err(fault) => log(format!("{id}: {admission:?} -> fault: {fault}")),
                 }
-                Err(fault) => log(format!("{id}: {:?} -> fault: {fault}", admitted.key.admission)),
-            },
+            }
         }
     }
 }
 
-pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
+pub async fn listen(state: &Path, alias: &str, listening: Listening) -> Result<(), Stop> {
     let directory = HearingDirectory::new(state);
     directory.harden().map_err(|error| Stop::Usage(format!("no hearing directory at {}: {error}", directory.root().display())))?;
     let saved = Saved::load(&directory)
         .map_err(|error| Stop::Usage(format!("no session to restore ({error}): log in first")))?;
-    let since = read_since(&directory)
-        .map_err(|error| Stop::Usage(format!("the login time is not readable: {error}")))?;
+    let one_shot = OneShot::new(state);
+    let since = one_shot
+        .hearing()
+        .map_err(|fault| Stop::failed(format!("recalling what is remembered of hearing: {fault}")))?
+        .since_option
+        .ok_or_else(|| Stop::Usage("no login time is remembered: log in first".to_owned()))?;
+    let since = u64::try_from(since.0).unwrap_or(0);
     let alias = RoomAliasId::parse(alias).map_err(|error| Stop::Usage(format!("the room alias: {error}")))?;
     let passphrase = SecretEntry::new(saved.passphrase_entry.clone())
         .read()
@@ -99,12 +106,8 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     let (handlers, mut receiver) = Handlers::install(&client, &room_id);
     client.encryption().wait_for_e2ee_initialization_tasks().await;
 
-    let mut processor = Processor::new(
-        Translator::new(own_user, since),
-        Seen::load(directory.seen_path()).map_err(|error| Stop::failed(format!("reading the seen file: {error}")))?,
-        OneShot::new(state),
-    );
-    let settled = if once {
+    let mut processor = Processor::new(Translator::new(own_user, since), one_shot);
+    let settled = if listening == Listening::Once {
         let settings = SyncSettings::default().timeout(Duration::ZERO);
         client
             .sync_once(settings)

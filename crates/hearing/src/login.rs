@@ -1,12 +1,14 @@
-//! `communication-hearing login <state> <homeserver URL> <passphrase entry>`.
+//! `communication-hearing 'Login.{ <Place> «<homeserver URL>» «<passphrase entry>» }'`.
 
 use std::{fs, path::Path, time::Duration};
 
+use communication_commander::OneShot;
 use matrix_sdk::Client;
+use messenger_core::memory::Since;
 
 use crate::{
     DEVICE_DISPLAY_NAME, encryption_settings, log,
-    saved::{Saved, now_milliseconds, write_since},
+    saved::{Saved, now_milliseconds},
     secret::SecretEntry,
     state::HearingDirectory,
     stop::Stop,
@@ -24,7 +26,7 @@ pub async fn login(state: &Path, homeserver: &str, entry: &SecretEntry) -> Resul
     let passphrase = entry.read().map_err(Stop::failed)?;
     directory.prepare().map_err(|error| Stop::failed(format!("making the hearing directory: {error}")))?;
     let begun = now_milliseconds();
-    let outcome = log_in(&directory, homeserver, entry, passphrase.reveal(), begun).await;
+    let outcome = log_in(&directory, &OneShot::new(state), homeserver, entry, passphrase.reveal(), begun).await;
     let _ = fs::remove_file(directory.sso_url_path());
     match &outcome {
         Ok(()) => {}
@@ -62,6 +64,7 @@ fn refuse_what_stands(directory: &HearingDirectory) -> Result<(), Stop> {
 
 async fn log_in(
     directory: &HearingDirectory,
+    one_shot: &OneShot,
     homeserver: &str,
     entry: &SecretEntry,
     passphrase: &str,
@@ -103,8 +106,10 @@ async fn log_in(
     }
     .save(directory)
     .map_err(|error| Stop::failed(format!("saving the session: {error}")))?;
-    write_since(directory, begun)
-        .map_err(|error| Stop::failed(format!("writing the login time: {error}")))?;
+    // The login's time is what the Nexus remembers of hearing: in the Memory.
+    one_shot
+        .begin_hearing(Since(i64::try_from(begun).unwrap_or(i64::MAX)))
+        .map_err(|fault| Stop::failed(format!("remembering the login time: {fault}")))?;
     log(format!(
         "logged in as {} on device {} ({DEVICE_DISPLAY_NAME})",
         response.user_id, response.device_id

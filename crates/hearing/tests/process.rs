@@ -1,16 +1,19 @@
 //! An event heard becomes a Signal input run through the core operation in
 //! this process, with a stub flow client and a stub commander for its two
-//! emissions: no network.
+//! emissions: no network. What was admitted is remembered in the Memory.
 
 use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
 
 use communication_commander::OneShot;
 use communication_hearing::{
     listen::Processor,
-    seen::Seen,
     translation::{Observation, Observed, Translator},
 };
-use messenger_core::{EventId, ThreadId};
+use messenger_core::{
+    EventId, ThreadId,
+    memory::{Admission, Admitted, Since},
+    meta_signal_schema::Input as MetaInput,
+};
 
 const LOGIN_TIME: u64 = 1_000;
 
@@ -73,13 +76,20 @@ fn configure(state: &Path, commander: &Path, flow: &Path) {
         format!("Configure.CommanderPath.«{}»", commander.display()),
         "Configure.Communicator.{ Psyche core Fable }".to_owned(),
         format!("Configure.FlowClientPath.«{}»", flow.display()),
+        format!("Configure.CredentialsPath.«{}»", state.join("sending/credentials.json").display()),
+        format!("Configure.StorePath.«{}»", state.join("sending/store").display()),
     ] {
-        assert_eq!(one_shot.meta(&datom).unwrap().text, "Configured");
+        let input: MetaInput = OneShot::read(&datom).unwrap();
+        assert_eq!(one_shot.meta_input(input).unwrap().text, "Configured");
     }
 }
 
-fn processor(state: &Path, seen: Seen) -> Processor {
-    Processor::new(Translator::new("@nexus:matrix.org", LOGIN_TIME), seen, OneShot::new(state))
+fn processor(state: &Path) -> Processor {
+    Processor::new(Translator::new("@nexus:matrix.org", LOGIN_TIME), OneShot::new(state))
+}
+
+fn admitted(state: &Path) -> Vec<Admitted> {
+    OneShot::new(state).hearing().unwrap().admitted_vector
 }
 
 fn argv(program: &Path) -> String {
@@ -94,19 +104,22 @@ fn a_heard_message_is_delivered_once_to_the_communicator() {
     let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
     let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
     configure(&state, &commander, &flow);
-    let seen_path = scratch.0.join("seen");
 
-    let mut first = processor(&state, Seen::load(&seen_path).unwrap());
+    let mut first = processor(&state);
     first.process(&text("$a", None));
     first.process(&text("$a", None));
     let delivered = argv(&flow);
     assert_eq!(delivered.matches("Send.{ { Psyche core Fable }").count(), 1, "{delivered}");
     assert!(delivered.contains("«outside any thread»"));
 
-    // A second run with the same seen file hears nothing again.
-    let mut second = processor(&state, Seen::load(&seen_path).unwrap());
+    // A second run on the same Memory hears nothing again.
+    let mut second = processor(&state);
     second.process(&text("$a", None));
     assert_eq!(argv(&flow).matches("Send.{").count(), 1);
+    assert_eq!(
+        admitted(&state),
+        vec![Admitted { admission: Admission::Heard, event_id: EventId("$a".into()) }]
+    );
 }
 
 #[test]
@@ -114,11 +127,10 @@ fn a_refused_heard_is_not_remembered() {
     let _one = one_stub_at_a_time();
     let scratch = Scratch::new("refused");
     let state = scratch.0.join("state");
-    let seen_path = scratch.0.join("seen");
     // Nothing is configured: the operation refuses.
-    let mut refusing = processor(&state, Seen::load(&seen_path).unwrap());
+    let mut refusing = processor(&state);
     refusing.process(&text("$a", Some("$root")));
-    assert!(!seen_path.exists());
+    assert!(admitted(&state).is_empty());
 }
 
 #[test]
@@ -129,7 +141,7 @@ fn unreadable_events_make_one_notice_until_the_living_is_heard() {
     let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
     let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$notice\"}'");
     configure(&state, &commander, &flow);
-    let mut processor = processor(&state, Seen::in_memory());
+    let mut processor = processor(&state);
 
     processor.process(&unreadable("$u1"));
     processor.process(&unreadable("$u2"));
@@ -138,4 +150,13 @@ fn unreadable_events_make_one_notice_until_the_living_is_heard() {
     processor.process(&text("$heard", None));
     processor.process(&unreadable("$u3"));
     assert_eq!(argv(&commander).matches("-m").count(), 2, "the notice is allowed again after a Heard");
+}
+
+#[test]
+fn the_login_time_is_remembered_in_the_memory() {
+    let scratch = Scratch::new("since");
+    let state = scratch.0.join("state");
+    assert_eq!(OneShot::new(&state).hearing().unwrap().since_option, None);
+    OneShot::new(&state).begin_hearing(Since(1_234)).unwrap();
+    assert_eq!(OneShot::new(&state).hearing().unwrap().since_option, Some(Since(1_234)));
 }

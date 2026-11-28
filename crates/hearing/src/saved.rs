@@ -27,18 +27,6 @@ impl Saved {
     }
 }
 
-/// The login's time, kept so the listener hears nothing older.
-pub fn write_since(directory: &HearingDirectory, milliseconds: u64) -> io::Result<()> {
-    HearingDirectory::write_private(&directory.since_path(), milliseconds.to_string().as_bytes())
-}
-
-pub fn read_since(directory: &HearingDirectory) -> io::Result<u64> {
-    fs::read_to_string(directory.since_path())?
-        .trim()
-        .parse()
-        .map_err(io::Error::other)
-}
-
 pub fn now_milliseconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

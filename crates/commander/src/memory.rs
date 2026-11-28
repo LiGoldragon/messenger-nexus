@@ -7,7 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use messenger_core::{Configuration, Reason, Refusal, memory::Notice, memory::State, operations::Remembering};
+use messenger_core::{
+    Configuration, Reason, Refusal,
+    memory::{Hearing, Notice, State},
+    operations::Remembering,
+};
 
 /// Memory held in one file, rewritten whole on every replacement: the new
 /// state is written to a temporary file beside it, then renamed over it, so a
@@ -41,6 +45,10 @@ impl FileMemory {
                 store_path_option: None,
             },
             notice: Notice::Quiet,
+            hearing: Hearing {
+                since_option: None,
+                admitted_vector: Vec::new(),
+            },
         }
     }
 

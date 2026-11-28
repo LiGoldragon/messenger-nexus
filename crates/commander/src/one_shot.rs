@@ -23,11 +23,12 @@ use std::{
 use datom_codec::{Actualizing, Budget, Composing, Datomizable, Path, Potential};
 use messenger_core::{
     Place,
+    memory::{Admitted, Hearing, Since},
     meta_signal_schema::{
         Input as MetaInput, OneShotInput as MetaOneShotInput, Output as MetaOutput,
     },
     operation::{Operation, Outcome},
-    operations::{Attempting, Messenger},
+    operations::{Attempting, Messenger, Remembering},
     signal::{Input, OneShotInput, Output},
     translation::Unanswerable,
 };
@@ -36,11 +37,13 @@ use protos::{Protosizable, ReaderBudget, Textualizable};
 use crate::{commander::Commander, lock::StateLock, memory::FileMemory, state::StateDirectory};
 
 /// Why a call ended before any answer: its datom did not read, the state could
-/// not be locked, or the operation's outcome does not answer this Signal.
+/// not be locked, the memory could not be read or written, or the operation's
+/// outcome does not answer this Signal.
 #[derive(Debug)]
 pub enum Fault {
     Datom(String),
     State(String),
+    Memory(String),
     Unanswerable(Box<Unanswerable>),
 }
 
@@ -49,6 +52,7 @@ impl std::fmt::Display for Fault {
         match self {
             Self::Datom(words) => write!(formatter, "the datom did not read: {words}"),
             Self::State(words) => write!(formatter, "the state could not be used: {words}"),
+            Self::Memory(words) => write!(formatter, "the memory could not be used: {words}"),
             Self::Unanswerable(unanswerable) => {
                 write!(formatter, "the outcome answers no such Signal: {:?}", unanswerable.0)
             }
@@ -63,6 +67,14 @@ impl std::error::Error for Fault {}
 pub struct Answer {
     pub text: String,
     pub refused: bool,
+}
+
+/// What became of an event the hearing translator admits: the Memory had it
+/// already, so nothing ran, or the operation ran and answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admitting {
+    AlreadyAdmitted,
+    Answered(Answer),
 }
 
 /// A Signal output that may refuse: the one-shot command ends non-zero then.
@@ -187,21 +199,78 @@ impl OneShot {
         Request: Into<Operation>,
         Answering: TryFrom<Outcome, Error = Unanswerable> + Datomizable + Refusable,
     {
+        let lock = self.lock()?;
+        self.run_locked::<Request, Answering>(&lock, request)
+    }
+
+    fn lock(&self) -> Result<StateLock, Fault> {
+        StateLock::acquire(&self.state).map_err(|error| Fault::State(format!("locking: {error}")))
+    }
+
+    fn memory(&self) -> FileMemory {
+        FileMemory::new(self.state.memory_path())
+    }
+
+    /// The call under a lock the caller holds.
+    fn run_locked<Request, Answering>(&self, lock: &StateLock, request: Request) -> Result<Answer, Fault>
+    where
+        Request: Into<Operation>,
+        Answering: TryFrom<Outcome, Error = Unanswerable> + Datomizable + Refusable,
+    {
         let operation: Operation = request.into();
-        let lock = StateLock::acquire(&self.state)
-            .map_err(|error| Fault::State(format!("locking: {error}")))?;
         let mut messenger = Messenger {
-            memory: FileMemory::new(self.state.memory_path()),
-            emission: Commander::new(&lock),
+            memory: self.memory(),
+            emission: Commander::new(lock),
         };
         let outcome = block_on(messenger.attempt(operation));
-        drop(messenger);
-        drop(lock);
         let answer = Answering::try_from(outcome).map_err(|unanswerable| Fault::Unanswerable(Box::new(unanswerable)))?;
         Ok(Answer {
             text: Self::write(&answer),
             refused: answer.is_refusal(),
         })
+    }
+
+    /// What the Memory holds of hearing: the time from which it hears and
+    /// every event already admitted.
+    pub fn hearing(&self) -> Result<Hearing, Fault> {
+        let _lock = self.lock()?;
+        self.memory()
+            .recall()
+            .map(|state| state.hearing)
+            .map_err(|refusal| Fault::Memory(format!("{refusal:?}")))
+    }
+
+    /// Remembers the time from which the Nexus hears: the hearing device's login.
+    pub fn begin_hearing(&self, since: Since) -> Result<(), Fault> {
+        let _lock = self.lock()?;
+        let mut memory = self.memory();
+        let mut state = memory.recall().map_err(|refusal| Fault::Memory(format!("{refusal:?}")))?;
+        state.hearing.since_option = Some(since);
+        memory.replace(state).map_err(|refusal| Fault::Memory(format!("{refusal:?}")))
+    }
+
+    /// An event the hearing translator admits, run once: under one lock, an
+    /// event the Memory has already admitted runs nothing; any other runs its
+    /// input, and is remembered as admitted once the operation accepted it.
+    pub fn admit(&self, admitted: Admitted, input: Input) -> Result<Admitting, Fault> {
+        let lock = self.lock()?;
+        let mut memory = self.memory();
+        let already = memory
+            .recall()
+            .map_err(|refusal| Fault::Memory(format!("{refusal:?}")))?
+            .hearing
+            .admitted_vector
+            .contains(&admitted);
+        if already {
+            return Ok(Admitting::AlreadyAdmitted);
+        }
+        let answer = self.run_locked::<Input, Output>(&lock, input)?;
+        if !answer.refused {
+            let mut state = memory.recall().map_err(|refusal| Fault::Memory(format!("{refusal:?}")))?;
+            state.hearing.admitted_vector.push(admitted);
+            memory.replace(state).map_err(|refusal| Fault::Memory(format!("{refusal:?}")))?;
+        }
+        Ok(Admitting::Answered(answer))
     }
 
     /// A call of the ordinary Signal with a typed input, as a listener makes it.
