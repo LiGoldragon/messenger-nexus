@@ -30,8 +30,11 @@ pub async fn login(state: &Path, homeserver: &str, entry: &SecretEntry) -> Resul
         Ok(()) => {}
         // What a failed login left in the store is this run's own, since the
         // run refused to begin where one stood.
+        // The session file is written last, so none stands from a failed
+        // run; removing it is only certainty.
         Err(_) => {
             let _ = fs::remove_dir_all(directory.store_path());
+            let _ = fs::remove_file(directory.session_path());
         }
     }
     directory.harden().map_err(|error| Stop::failed(format!("setting modes: {error}")))?;
@@ -96,15 +99,27 @@ async fn log_in(
         .matrix_auth()
         .session()
         .ok_or_else(|| Stop::Failed("the login left no session".to_owned()))?;
-    Saved {
-        homeserver: homeserver.to_owned(),
-        passphrase_entry: entry_name(entry),
-        session,
+    // The login time first and the session last: a session file stands only
+    // where everything the listener needs stands beside it. Where either is
+    // not written, the device the homeserver made is logged out again, so a
+    // failed login leaves no device behind.
+    let kept = write_since(directory, begun)
+        .map_err(|error| Stop::failed(format!("writing the login time: {error}")))
+        .and_then(|()| {
+            Saved {
+                homeserver: homeserver.to_owned(),
+                passphrase_entry: entry_name(entry),
+                session,
+            }
+            .save(directory)
+            .map_err(|error| Stop::failed(format!("saving the session: {error}")))
+        });
+    if let Err(stop) = kept {
+        if let Err(error) = client.logout().await {
+            log(format!("the new device {} was not logged out: {error}", response.device_id));
+        }
+        return Err(stop);
     }
-    .save(directory)
-    .map_err(|error| Stop::failed(format!("saving the session: {error}")))?;
-    write_since(directory, begun)
-        .map_err(|error| Stop::failed(format!("writing the login time: {error}")))?;
     log(format!(
         "logged in as {} on device {} ({DEVICE_DISPLAY_NAME})",
         response.user_id, response.device_id

@@ -6,7 +6,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
 
 use communication_commander::{Answer, Fault, OneShot};
 use communication_hearing::{
-    listen::{Processor, Settled, read_configuration, refusal_is_final, settle_answer},
+    listen::{Processor, Settled, read_configuration, refusal_is_final, refusal_kind, settle_answer, told},
     pending::{Entry, Pending, UndecryptedSet},
     seen::{Admission, Key, Seen},
     translation::{Observation, Observed, Translator},
@@ -315,4 +315,25 @@ fn unreadable_events_make_one_notice_until_the_living_is_heard() {
     processor.process(&text("$heard", None));
     processor.process(&unreadable("$u3"));
     assert_eq!(argv(&commander).matches("-m").count(), 2, "the notice is allowed again after a Heard");
+}
+
+#[test]
+fn a_refusal_is_logged_by_its_kind_and_never_with_the_words_given_back() {
+    let echoed = "SendRefused.{ the living's words echoed back }";
+    for refusal in [
+        Refusal::FlowFailure(FlowFailure::Refused(echoed.into())),
+        Refusal::FlowFailure(FlowFailure::Unrecognised(echoed.into())),
+        Refusal::MatrixFailure(MatrixFailure::Other(echoed.into())),
+    ] {
+        let answer = Answer { text: OneShot::write(&Output::Refused(refusal)), refused: true };
+        let told = told(&answer);
+        assert!(told.starts_with("Refused."), "{told}");
+        assert!(!told.contains("echoed"), "{told}");
+    }
+    let accepted = Answer { text: OneShot::write(&Output::HeardAccepted), refused: false };
+    assert_eq!(told(&accepted), accepted.text);
+    assert_eq!(
+        refusal_kind(&Refusal::FlowFailure(FlowFailure::Signalled)),
+        "FlowFailure.Signalled"
+    );
 }

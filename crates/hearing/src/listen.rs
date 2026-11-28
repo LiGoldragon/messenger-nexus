@@ -111,6 +111,46 @@ pub fn settle_answer(answered: &Result<Answer, Fault>) -> Settled {
     }
 }
 
+/// An answer as it is logged: an accepted answer whole, a refusal by its
+/// kind, without the text a Flow client or Matrix Commander gave back, which
+/// may echo what was said.
+pub fn told(answer: &Answer) -> String {
+    match OneShot::read::<Output>(&answer.text) {
+        Ok(Output::Refused(refusal)) => format!("Refused.{}", refusal_kind(&refusal)),
+        _ if !answer.refused => answer.text.clone(),
+        _ => "a refusal that does not read".to_owned(),
+    }
+}
+
+/// A refusal's kind, and only what carries no words given back: a memory
+/// fault and a start failure are this machine's own words.
+pub fn refusal_kind(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::UnknownThread(thread) => format!("UnknownThread {}", thread.0),
+        Refusal::Unconfigured => "Unconfigured".to_owned(),
+        Refusal::UnsupportedContent => "UnsupportedContent".to_owned(),
+        Refusal::Memory(reason) => format!("Memory: {}", reason.0),
+        Refusal::MatrixFailure(failure) => format!(
+            "MatrixFailure.{}",
+            match failure {
+                MatrixFailure::Unreachable => "Unreachable",
+                MatrixFailure::Forbidden => "Forbidden",
+                MatrixFailure::UnknownRoom => "UnknownRoom",
+                MatrixFailure::Encryption => "Encryption",
+                MatrixFailure::Unobserved => "Unobserved",
+                MatrixFailure::Other(_) => "Other",
+            }
+        ),
+        Refusal::FlowFailure(failure) => match failure {
+            FlowFailure::Exited(status) => format!("FlowFailure.Exited {}", status.0),
+            FlowFailure::Signalled => "FlowFailure.Signalled".to_owned(),
+            FlowFailure::Unstarted(error) => format!("FlowFailure.Unstarted: {error}"),
+            FlowFailure::Refused(_) => "FlowFailure.Refused".to_owned(),
+            FlowFailure::Unrecognised(_) => "FlowFailure.Unrecognised".to_owned(),
+        },
+    }
+}
+
 /// Runs each event's input through the core operation, in this process, by the
 /// commander crate's one-shot under the state lock, and remembers what was
 /// accepted.
@@ -160,13 +200,13 @@ impl Processor {
         };
         match (&answered, &settled) {
             (Ok(answer), Settled::Accepted(_)) => {
-                log(format!("{id}: {admission:?} -> {}", answer.text));
+                log(format!("{id}: {admission:?} -> {}", told(answer)));
                 if let Err(error) = self.seen.record(&admitted.key) {
                     log(format!("{id}: the seen file was not written: {error}"));
                 }
             }
-            (Ok(answer), Settled::Final) => log(format!("{id}: {admission:?} -> {}, refused for good", answer.text)),
-            (Ok(answer), _) => log(format!("{id}: {admission:?} -> {}, kept to try again", answer.text)),
+            (Ok(answer), Settled::Final) => log(format!("{id}: {admission:?} -> {}, refused for good", told(answer))),
+            (Ok(answer), _) => log(format!("{id}: {admission:?} -> {}, kept to try again", told(answer))),
             (Err(fault), Settled::Final) => log(format!("{id}: {admission:?} -> fault: {fault}, for good")),
             (Err(fault), _) => log(format!("{id}: {admission:?} -> fault: {fault}, kept to try again")),
         }
@@ -479,10 +519,12 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
         .await
         .map_err(|error| Stop::failed(format!("resolving the room alias: {error}")))?
         .room_id;
-    if let Some(configured) = &configuration.room_id_option
-        && configured.0 != room_id.as_str()
-        && configured.0 != alias.as_str()
-    {
+    // The room heard and the room posted in are one fact held twice: both
+    // must stand, and agree.
+    let configured = configuration.room_id_option.as_ref().ok_or_else(|| {
+        Stop::Usage("no RoomId is configured, and the room heard must be the room posted in: Configure.RoomId first".to_owned())
+    })?;
+    if configured.0 != room_id.as_str() && configured.0 != alias.as_str() {
         return Err(Stop::Usage(format!(
             "the alias {alias} names {room_id}, and the configured RoomId is {}, neither: they must agree",
             configured.0
@@ -541,5 +583,13 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     };
     hearing.save();
     let _ = directory.harden();
-    settled
+    let waiting = hearing.pending.entries().len();
+    match settled {
+        // A run that ends with events waiting has not heard all it was given:
+        // a timer that runs it once is told so by its status.
+        Ok(()) if once && waiting > 0 => Err(Stop::Failed(format!(
+            "{waiting} events wait to be tried again on the next run"
+        ))),
+        other => other,
+    }
 }

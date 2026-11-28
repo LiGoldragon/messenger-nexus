@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -24,6 +25,10 @@ impl StateDirectory {
     const SENDING: &'static str = "sending";
     const CREDENTIALS: &'static str = "credentials.json";
     const STORE: &'static str = "store";
+    /// The state directory's mode: its owner's alone.
+    pub const DIRECTORY_MODE: u32 = 0o700;
+    /// The mode of each file the translator writes in it: its owner's alone.
+    pub const FILE_MODE: u32 = 0o600;
 
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -33,9 +38,14 @@ impl StateDirectory {
         &self.root
     }
 
-    /// Makes the directory the lock and the memory live in.
+    /// Makes the directory the lock and the memory live in, readable by its
+    /// owner alone (700), whatever the umask or an earlier run left.
     pub fn prepare(&self) -> io::Result<()> {
-        std::fs::create_dir_all(&self.root)
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(Self::DIRECTORY_MODE)
+            .create(&self.root)?;
+        std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(Self::DIRECTORY_MODE))
     }
 
     pub fn lock_path(&self) -> PathBuf {

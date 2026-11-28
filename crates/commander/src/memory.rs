@@ -4,10 +4,13 @@ use std::{
     fmt::Display,
     fs,
     io::{ErrorKind, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
 use messenger_core::{Configuration, Reason, Refusal, memory::Notice, memory::State, operations::Remembering};
+
+use crate::state::StateDirectory;
 
 /// Memory held in one file, rewritten whole on every replacement: the new
 /// state is written to a temporary file beside it, then renamed over it, so a
@@ -68,7 +71,18 @@ impl Remembering for FileMemory {
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&state)
             .map_err(|error| Self::fault("encoding the memory", error))?;
         let temporary = self.temporary_path();
-        let mut file = fs::File::create(&temporary)
+        // The memory holds thread subjects and the configuration: its
+        // owner's alone, as the file it becomes.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(StateDirectory::FILE_MODE)
+            .open(&temporary)
+            .and_then(|file| {
+                file.set_permissions(fs::Permissions::from_mode(StateDirectory::FILE_MODE))?;
+                Ok(file)
+            })
             .map_err(|error| Self::fault("creating the temporary memory file", error))?;
         file.write_all(&bytes)
             .and_then(|()| file.sync_all())

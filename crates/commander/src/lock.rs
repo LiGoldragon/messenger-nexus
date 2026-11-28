@@ -12,8 +12,9 @@
 //! when the caller that started it is killed.
 
 use std::{
-    fs::{File, OpenOptions, TryLockError},
+    fs::{File, OpenOptions, Permissions, TryLockError},
     io::{self, Seek, SeekFrom, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
 };
 
 use crate::state::StateDirectory;
@@ -29,12 +30,16 @@ pub struct StateLock {
 impl StateLock {
     fn open(state: &StateDirectory) -> io::Result<File> {
         state.prepare()?;
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(state.lock_path())
+            .mode(StateDirectory::FILE_MODE)
+            .open(state.lock_path())?;
+        // What a commander is told passes through this file: its owner's alone.
+        file.set_permissions(Permissions::from_mode(StateDirectory::FILE_MODE))?;
+        Ok(file)
     }
 
     /// Waits until no other holder remains, then holds the lock.

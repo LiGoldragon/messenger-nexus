@@ -10,7 +10,7 @@ use matrix_sdk::{
     ruma::events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
         room::{
-            encrypted::OriginalSyncRoomEncryptedEvent,
+            encrypted::{OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation},
             message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
         },
     },
@@ -29,6 +29,9 @@ pub enum Observation {
     Unsupported { message_type: String },
     /// An event the device could not decrypt.
     Undecryptable,
+    /// An encrypted annotation, a reaction, the device could not decrypt: its
+    /// relation is in the clear, and it is no message.
+    Annotation,
     /// Messages may be missing before this event: the sync's timeline was
     /// limited and the backfill did not reach what was heard before. It is
     /// admitted as an Unread, so the living is asked to say it again.
@@ -102,13 +105,20 @@ impl Observed {
         }
     }
 
-    /// An m.room.encrypted the device could not decrypt.
+    /// An m.room.encrypted the device could not decrypt. Its relation is in
+    /// the clear: an edit or a reaction is no new message, and the living is
+    /// not asked to say it again; anything else may be one.
     pub fn from_encrypted(event: &OriginalSyncRoomEncryptedEvent) -> Self {
+        let observation = match &event.content.relates_to {
+            Some(EncryptedRelation::Replacement(_)) => Observation::Replacement,
+            Some(EncryptedRelation::Annotation(_)) => Observation::Annotation,
+            _ => Observation::Undecryptable,
+        };
         Self {
             event_id: EventId(event.event_id.to_string()),
             sender: event.sender.to_string(),
             timestamp: u64::from(event.origin_server_ts.get()),
-            observation: Observation::Undecryptable,
+            observation,
         }
     }
 }
@@ -122,6 +132,8 @@ pub enum Skipped {
     BeforeLogin,
     AlreadySeen,
     Replacement,
+    /// A reaction, encrypted and not decrypted.
+    Annotation,
     Unsupported(String),
 }
 
@@ -178,6 +190,7 @@ impl Translator {
         }
         let (admission, input) = match &observed.observation {
             Observation::Replacement => return Verdict::Skip(Skipped::Replacement),
+            Observation::Annotation => return Verdict::Skip(Skipped::Annotation),
             Observation::Unsupported { message_type } => {
                 return Verdict::Skip(Skipped::Unsupported(message_type.clone()));
             }

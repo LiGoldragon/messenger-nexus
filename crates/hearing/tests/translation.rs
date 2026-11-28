@@ -271,3 +271,31 @@ fn a_gap_is_one_unread_of_its_own_beside_the_event_it_precedes() {
     seen.record(&gap_key).unwrap();
     assert_eq!(translator().translate(&gap, &seen), Verdict::Skip(Skipped::AlreadySeen));
 }
+
+/// An encrypted event the device cannot decrypt, whose cleartext relation is `relation`.
+fn undecryptable_relating(event_id: &str, relation: Value) -> OriginalSyncRoomEncryptedEvent {
+    let mut value = encrypted_json(event_id, LIVING, LOGIN_TIME + 1);
+    value["content"]["m.relates_to"] = relation;
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn an_undecryptable_reaction_or_edit_is_no_message_and_the_living_is_not_asked_again() {
+    let reaction = undecryptable_relating("$react", json!({ "rel_type": "m.annotation", "event_id": "$a", "key": "x" }));
+    let observed = Observed::from_encrypted(&reaction);
+    assert_eq!(observed.observation, Observation::Annotation);
+    assert_eq!(translator().translate(&observed, &Seen::in_memory()), Verdict::Skip(Skipped::Annotation));
+    let edit = undecryptable_relating("$edit", json!({ "rel_type": "m.replace", "event_id": "$a" }));
+    assert_eq!(
+        translator().translate(&Observed::from_encrypted(&edit), &Seen::in_memory()),
+        Verdict::Skip(Skipped::Replacement)
+    );
+}
+
+#[test]
+fn an_undecryptable_message_in_a_thread_is_still_unread() {
+    let in_thread = undecryptable_relating("$t", json!({ "rel_type": "m.thread", "event_id": "$root" }));
+    let (key, input) = admitted(translator().translate(&Observed::from_encrypted(&in_thread), &Seen::in_memory()));
+    assert_eq!(key.admission, Admission::Unread);
+    assert_eq!(input, Input::Unread(EventId("$t".into())));
+}
