@@ -2,12 +2,11 @@
 //! belong to the translator; operations receive only admitted `Heard` content.
 
 use crate::{
-    Configuration, Content, Refusal, Subject, Thread,
+    Configuration, Content, Refusal, Setting, Subject, Thread,
     emission::{
         Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data, Posting_Data, Rooting_Data,
     },
     memory::State,
-    meta_signal::Setting,
     operation::{
         Configuring_Data, Observing_Data, Operation, Operation_Hearing_Data,
         Operation_Opening_Data, Operation_Saying_Data, Outcome, Outcome_Hearing_Data,
