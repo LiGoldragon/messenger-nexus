@@ -3,6 +3,7 @@
 
 use messenger_core::{
     Content, EventId, Text, ThreadId,
+    memory::{Admission, Admitted},
     signal::{Heard_Data, Input},
 };
 use matrix_sdk::{
@@ -15,8 +16,6 @@ use matrix_sdk::{
         },
     },
 };
-
-use crate::seen::{Admission, Key, Seen};
 
 /// What was heard of one event of the room.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,23 +129,27 @@ pub enum Skipped {
     /// A sender other than the configured LivingUserId: only the living is heard.
     NotTheLiving,
     BeforeLogin,
-    AlreadySeen,
+    /// The Memory had admitted the event as this already: asked under the lock
+    /// of the call that would run it.
+    AlreadyAdmitted,
     Replacement,
     /// A reaction, encrypted and not decrypted.
     Annotation,
     Unsupported(String),
 }
 
-/// A Signal input and the key that remembers it was admitted.
+/// A Signal input and what the Memory remembers of it once it is accepted.
+/// Whether the Memory has admitted the event already is asked under the lock
+/// of the call that runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Admitted {
-    pub key: Key,
+pub struct AdmittedInput {
+    pub admitted: Admitted,
     pub input: Input,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    Admit(Admitted),
+    Admit(AdmittedInput),
     Skip(Skipped),
 }
 
@@ -178,7 +181,7 @@ impl Translator {
         self.since
     }
 
-    pub fn translate(&self, observed: &Observed, seen: &Seen) -> Verdict {
+    pub fn translate(&self, observed: &Observed) -> Verdict {
         if observed.sender == self.own_user {
             return Verdict::Skip(Skipped::OwnUser);
         }
@@ -206,13 +209,10 @@ impl Translator {
             }
             Observation::Gap => (Admission::Gap, Input::Unread(observed.event_id.clone())),
         };
-        let key = Key {
+        let admitted = Admitted {
             admission,
             event_id: observed.event_id.clone(),
         };
-        if seen.contains(&key) {
-            return Verdict::Skip(Skipped::AlreadySeen);
-        }
-        Verdict::Admit(Admitted { key, input })
+        Verdict::Admit(AdmittedInput { admitted, input })
     }
 }

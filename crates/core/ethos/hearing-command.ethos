@@ -1,0 +1,12 @@
+Library
+[ messenger:[ Homeserver RoomId Place ] ]
+[ ; Tentative: the name of the gopass entry that holds the hearing store's
+  ; passphrase; never the passphrase.
+  PassphraseEntry.String
+  ; The hearing listener's one datom: a variant per subcommand, a field per
+  ; argument. Listening once and listening on are two variants.
+  HearingCommand.[ Login.{ Place Homeserver PassphraseEntry }
+                   ListenOnce.{ Place RoomId }
+                   ListenOn.{ Place RoomId } ] ]
+[]
+[]

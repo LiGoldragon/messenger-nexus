@@ -11,13 +11,14 @@ use std::{
 /// <state>/hearing/session.json   the homeserver and the session of the device
 /// <state>/hearing/store          the sqlite store, encrypted by the passphrase
 /// <state>/hearing/sso-url        the SSO URL, while a login waits for its redirect
-/// <state>/hearing/seen           the event ids already admitted, one per line
-/// <state>/hearing/since          the unix milliseconds of the login
 /// <state>/hearing/pending        the events heard and not accepted yet: id and time
 /// <state>/hearing/undecrypted    the encrypted events admitted as Unread, kept
 ///                                (ciphertext only) until their key arrives
 /// <state>/hearing/reached        the newest event time processed, where a backfill stops
 /// ```
+///
+/// The session and the store are the Matrix client's. What the Nexus remembers
+/// of hearing, the login's time and the events admitted, is in the Memory.
 ///
 /// Directories are mode 700 and files 600: the process holds no umask of its
 /// own to set (unsafe code is forbidden), so each file and directory is made
@@ -48,14 +49,6 @@ impl HearingDirectory {
 
     pub fn sso_url_path(&self) -> PathBuf {
         self.root.join("sso-url")
-    }
-
-    pub fn seen_path(&self) -> PathBuf {
-        self.root.join("seen")
-    }
-
-    pub fn since_path(&self) -> PathBuf {
-        self.root.join("since")
     }
 
     pub fn pending_path(&self) -> PathBuf {

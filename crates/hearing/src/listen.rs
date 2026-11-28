@@ -1,4 +1,5 @@
-//! `communication-hearing listen <state> <room alias> [--once]`.
+//! `communication-hearing 'ListenOnce.{ <Place> «<room alias>» }'` and
+//! `communication-hearing 'ListenOn.{ <Place> «<room alias>» }'`.
 //!
 //! Each sync is one `sync_once`. What its timeline brings for the room is
 //! written to the pending file as soon as it returns, and only then run
@@ -17,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use communication_commander::{Answer, Fault, FileMemory, OneShot, StateLock};
+use communication_commander::{Admitting, Answer, Fault, FileMemory, OneShot, StateLock};
 use matrix_sdk::{
     Client, Room,
     config::SyncSettings,
@@ -31,7 +32,10 @@ use matrix_sdk::{
     sync::SyncResponse,
 };
 use messenger_core::{
-    Configuration, EventId, FlowFailure, MatrixFailure, Refusal, operations::Remembering, signal::Output,
+    Configuration, EventId, FlowFailure, MatrixFailure, Refusal,
+    memory::Admission,
+    operations::Remembering,
+    signal::Output,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -41,9 +45,8 @@ use tokio::{
 use crate::{
     encryption_settings, log,
     pending::{Entry, PENDING_LIFETIME, Pending, Reached, UNDECRYPTED_LIFETIME, UndecryptedSet},
-    saved::{Saved, read_since},
+    saved::Saved,
     secret::SecretEntry,
-    seen::{Admission, Seen},
     state::HearingDirectory,
     stop::Stop,
     translation::{Observation, Observed, Skipped, Translator, Verdict},
@@ -63,12 +66,19 @@ const TIMELINE_LIMIT: u32 = 100;
 const BACKFILL_PAGES: usize = 4;
 const BACKFILL_PAGE: u32 = 50;
 
+/// How long a listener listens: one sync, or until it is interrupted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listening {
+    Once,
+    On,
+}
+
 /// How one event ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled {
     /// Left out by the translation: nothing to try again.
     Skipped(Skipped),
-    /// The operation accepted it; the seen file has its line.
+    /// The operation accepted it; the Memory remembers it admitted.
     Accepted(Admission),
     /// Refused for a reason trying again cannot change: [`refusal_is_final`].
     Final,
@@ -106,7 +116,7 @@ pub fn settle_answer(answered: &Result<Answer, Fault>) -> Settled {
             Ok(Output::Refused(refusal)) if refusal_is_final(&refusal) => Settled::Final,
             _ => Settled::Transient,
         },
-        Err(Fault::State(_)) => Settled::Transient,
+        Err(Fault::State(_) | Fault::Memory(_)) => Settled::Transient,
         Err(Fault::Datom(_) | Fault::Unanswerable(_)) => Settled::Final,
     }
 }
@@ -152,34 +162,42 @@ pub fn refusal_kind(refusal: &Refusal) -> String {
 }
 
 /// Runs each event's input through the core operation, in this process, by the
-/// commander crate's one-shot under the state lock, and remembers what was
-/// accepted.
+/// commander crate's one-shot under the state lock; the Memory remembers what
+/// was accepted, under the same lock.
 pub struct Processor {
     translator: Translator,
-    seen: Seen,
     one_shot: OneShot,
 }
 
 impl Processor {
-    pub fn new(translator: Translator, seen: Seen, one_shot: OneShot) -> Self {
-        Self {
-            translator,
-            seen,
-            one_shot,
-        }
+    pub fn new(translator: Translator, one_shot: OneShot) -> Self {
+        Self { translator, one_shot }
     }
 
     pub fn translator(&self) -> &Translator {
         &self.translator
     }
 
-    pub fn seen(&self) -> &Seen {
-        &self.seen
-    }
-
     /// What the translation makes of an event, without running it.
     pub fn verdict(&self, observed: &Observed) -> Verdict {
-        self.translator.translate(observed, &self.seen)
+        self.translator.translate(observed)
+    }
+
+    /// The events the Memory remembers admitted as heard or unread, read once
+    /// under the lock; where the Memory does not read, none.
+    pub fn admitted(&self) -> Vec<EventId> {
+        match self.one_shot.hearing() {
+            Ok(hearing) => hearing
+                .admitted_vector
+                .into_iter()
+                .filter(|admitted| admitted.admission != Admission::Gap)
+                .map(|admitted| admitted.event_id)
+                .collect(),
+            Err(fault) => {
+                log(format!("what the Memory admitted was not read: {fault}"));
+                Vec::new()
+            }
+        }
     }
 
     /// One event. Logs the event id and the outcome, never a message body.
@@ -192,19 +210,23 @@ impl Processor {
             }
             Verdict::Admit(admitted) => admitted,
         };
-        let admission = admitted.key.admission;
-        let answered = self.one_shot.ordinary_input(admitted.input);
+        let admission = admitted.admitted.admission.clone();
+        // The Memory is asked whether it admitted the event already, and
+        // remembers it once accepted, under the lock of the call that runs it.
+        let answered = match self.one_shot.admit(admitted.admitted, admitted.input) {
+            Ok(Admitting::AlreadyAdmitted) => {
+                log(format!("{id}: skipped, already admitted"));
+                return Settled::Skipped(Skipped::AlreadyAdmitted);
+            }
+            Ok(Admitting::Answered(answer)) => Ok(answer),
+            Err(fault) => Err(fault),
+        };
         let settled = match settle_answer(&answered) {
-            Settled::Accepted(_) => Settled::Accepted(admission),
+            Settled::Accepted(_) => Settled::Accepted(admission.clone()),
             other => other,
         };
         match (&answered, &settled) {
-            (Ok(answer), Settled::Accepted(_)) => {
-                log(format!("{id}: {admission:?} -> {}", told(answer)));
-                if let Err(error) = self.seen.record(&admitted.key) {
-                    log(format!("{id}: the seen file was not written: {error}"));
-                }
-            }
+            (Ok(answer), Settled::Accepted(_)) => log(format!("{id}: {admission:?} -> {}", told(answer))),
             (Ok(answer), Settled::Final) => log(format!("{id}: {admission:?} -> {}, refused for good", told(answer))),
             (Ok(answer), _) => log(format!("{id}: {admission:?} -> {}, kept to try again", told(answer))),
             (Err(fault), Settled::Final) => log(format!("{id}: {admission:?} -> fault: {fault}, for good")),
@@ -363,6 +385,7 @@ impl Hearing<'_> {
         let mut gathered = Vec::new();
         let mut oldest = earliest;
         let mut met = false;
+        let admitted = self.processor.admitted();
         'pages: for _ in 0..BACKFILL_PAGES {
             let mut options = MessagesOptions::backward().from(from.as_str());
             options.limit = UInt::from(BACKFILL_PAGE);
@@ -377,7 +400,7 @@ impl Hearing<'_> {
                 let timestamp = event.raw().get_field::<u64>("origin_server_ts").ok().flatten().unwrap_or(0);
                 let known = event.event_id().is_some_and(|id| {
                     let id = EventId(id.to_string());
-                    self.processor.seen().knows(&id) || self.pending.contains(&id)
+                    admitted.contains(&id) || self.pending.contains(&id)
                 });
                 if known || timestamp < self.reached.timestamp() {
                     met = true;
@@ -473,22 +496,31 @@ impl Hearing<'_> {
 }
 
 /// The sync settings: a longer room timeline, and the long poll unless once.
-fn sync_settings(once: bool) -> SyncSettings {
+fn sync_settings(listening: Listening) -> SyncSettings {
     let mut filter = FilterDefinition::empty();
     filter.room.timeline.limit = Some(UInt::from(TIMELINE_LIMIT));
     SyncSettings::default()
         .filter(Filter::FilterDefinition(filter))
-        .timeout(if once { Duration::ZERO } else { POLL })
+        .timeout(match listening {
+            Listening::Once => Duration::ZERO,
+            Listening::On => POLL,
+        })
 }
 
-pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
+pub async fn listen(state: &Path, alias: &str, listening: Listening) -> Result<(), Stop> {
+    let once = listening == Listening::Once;
     let mut stopping = Stopping::listen()?;
     let directory = HearingDirectory::new(state);
     directory.harden().map_err(|error| Stop::Usage(format!("no hearing directory at {}: {error}", directory.root().display())))?;
     let saved = Saved::load(&directory)
         .map_err(|error| Stop::Usage(format!("no session to restore ({error}): log in first")))?;
-    let since = read_since(&directory)
-        .map_err(|error| Stop::Usage(format!("the login time is not readable: {error}")))?;
+    let one_shot = OneShot::new(state);
+    let since = one_shot
+        .hearing()
+        .map_err(|fault| Stop::failed(format!("recalling what is remembered of hearing: {fault}")))?
+        .since_option
+        .ok_or_else(|| Stop::Usage("no login time is remembered: log in first".to_owned()))?;
+    let since = u64::try_from(since.0).unwrap_or(0);
     let alias = RoomAliasId::parse(alias).map_err(|error| Stop::Usage(format!("the room alias: {error}")))?;
     let configuration = read_configuration(state)?;
     let living_user = configuration
@@ -533,11 +565,10 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     log(format!("listening as {own_user} on device {device} in {room_id}, hearing {living_user}"));
     client.encryption().wait_for_e2ee_initialization_tasks().await;
 
-    let seen = Seen::load(directory.seen_path()).map_err(|error| Stop::failed(format!("reading the seen file: {error}")))?;
     let mut hearing = Hearing {
         client: &client,
         room_id: room_id.clone(),
-        processor: Processor::new(Translator::new(own_user, living_user, since), seen, OneShot::new(state)),
+        processor: Processor::new(Translator::new(own_user, living_user, since), one_shot),
         pending: Pending::load(directory.pending_path()).map_err(|error| Stop::failed(format!("reading the pending file: {error}")))?,
         undecrypted: UndecryptedSet::load(directory.undecrypted_path())
             .map_err(|error| Stop::failed(format!("reading the undecrypted file: {error}")))?,
@@ -548,7 +579,7 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     hearing.retry().await;
     hearing.drain(&stopping);
 
-    let settings = sync_settings(once);
+    let settings = sync_settings(listening);
     let mut first = true;
     let settled = loop {
         if stopping.asked() {

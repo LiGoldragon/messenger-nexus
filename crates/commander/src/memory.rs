@@ -8,7 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use messenger_core::{Configuration, Reason, Refusal, memory::Notice, memory::State, operations::Remembering};
+use messenger_core::{
+    Configuration, Reason, Refusal,
+    memory::{Hearing, Notice, State},
+    operations::Remembering,
+};
 
 use crate::state::StateDirectory;
 
@@ -40,8 +44,14 @@ impl FileMemory {
                 commander_path_option: None,
                 address_option: None,
                 flow_client_path_option: None,
+                credentials_path_option: None,
+                store_path_option: None,
             },
             notice: Notice::Quiet,
+            hearing: Hearing {
+                since_option: None,
+                admitted_vector: Vec::new(),
+            },
         }
     }
 

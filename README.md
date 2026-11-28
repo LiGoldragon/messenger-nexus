@@ -25,12 +25,19 @@ Address, a tentative stand-in for process-derived caller identity. The meta
 Signal takes `Configure.Setting` and `Observe`, and answers `Configured`,
 `Observed.Configuration` or `Refused.Reason`. A Setting sets one value of
 the Configuration: `Homeserver`, `RoomId`, `LivingUserId`, `CommanderPath`,
-`Communicator.Address` or `FlowClientPath`.
+`Communicator.Address`, `FlowClientPath`, `CredentialsPath` or `StorePath`.
 
-A `Channel.{ Homeserver RoomId CommanderPath }` is what the room is reached
-through: the one configured part an emission to the room carries.
-`CommanderPath` (a tentative name) is the path of the Matrix Commander
-executable. Open and Say post text or an image (`Image.FilePath`): an image
+A `Place.{ PlaceName RuntimePath StatePath }` is where a Nexus is: a Nexus
+starts with one datom, its Place.
+
+A `Channel.{ Homeserver RoomId CommanderPath CredentialsPath StorePath }` is
+what the room is reached through: the configured part an emission to the
+room carries. `CommanderPath` (a tentative name) is the path of the Matrix
+Commander executable; `CredentialsPath` and `StorePath` are the sending
+device's credentials file and crypto store. They are kept in the
+Configuration, in the Memory, and reach the translator inside the emission;
+the translator keeps none of them. They may point under the State of the
+Place. Open and Say post text or an image (`Image.FilePath`): an image
 is uploaded encrypted, then posted as an `m.image` event, at the root or in
 the thread. A Heard image is refused.
 
@@ -59,26 +66,39 @@ translator that sends through Matrix Commander. Its two binaries are
 one-shot commands: one datom in, one operation, one datom out, and nothing
 runs between two calls.
 
-```sh
-communication <state> '<Signal datom>'
-communication-meta <state> '<meta Signal datom>'
+While no Nexus runs, the one datom pairs the Place with the input: a
+`OneShotInput.{ Place Input }` of the Signal, or of the meta Signal. The type
+is the one-shot's own; it falls away when a running Nexus is started with
+its Place and its CLI takes the input alone.
 
-communication-meta "$STATE" 'Configure.Communicator.{ Psyche core Fable }'
-communication "$STATE" 'Open.{ { Mind core Sol } «The reset rule» Text.«Reset.2 is published.» }'
+```sh
+communication '{ <Place> <Signal input> }'
+communication-meta '{ <Place> <meta Signal input> }'
+
+PLACE='{ «communication» «/run/user/1000/communication» «/home/li/.local/state/communication» }'
+communication-meta "{ $PLACE Configure.Communicator.{ Psyche core Fable } }"
+communication-meta "{ $PLACE Configure.CredentialsPath.«/home/li/.local/state/communication/sending/credentials.json» }"
+communication-meta "{ $PLACE Configure.StorePath.«/home/li/.local/state/communication/sending/store» }"
+communication "{ $PLACE Open.{ { Mind core Sol } «The reset rule» Text.«Reset.2 is published.» } }"
 ```
 
 Each prints the answer as a datom and ends 0, or 1 where it refuses;
 a datom that does not read, or a state that cannot be used, ends 2.
 
-The state directory a command is given is the Place, laid out so:
+What the translator keeps in the State of the Place (its `StatePath`) is:
 
 ```text
-<state>/lock                       the one lock over everything below
-<state>/memory                     the file Memory: thread records, configuration, notice
-<state>/sending/credentials.json   the sending device's credentials
-<state>/sending/store              the sending device's crypto store
-<state>/hearing/                   the hearing device's files: see below
+<state>/lock      the one lock over the memory and every Matrix Commander call
+<state>/memory    the file Memory: thread records, configuration, notice, hearing
+<state>/hearing/  the hearing device's files: see below
 ```
+
+The `RuntimePath` and `PlaceName` are not yet read by the one-shot. The
+sending device's credentials and store are at the configured
+`CredentialsPath` and `StorePath`: those files belong to Matrix Commander, as
+a repository belongs to git, and the translator keeps nothing of them; they
+may lie under the State, as `<state>/sending/credentials.json` and
+`<state>/sending/store` did before.
 
 The state directory is made mode 700 and the lock and memory files 600,
 whatever the umask: the memory holds thread subjects, addresses and the
@@ -89,12 +109,14 @@ memory is recalled and held until the last write and the Matrix Commander
 call have ended; a second caller waits. Matrix Commander is given the locked
 file as its standard input, so it holds the lock to its own end even where
 its caller is killed. The memory is the rkyv archive of the generated
-`State`, rewritten whole through a rename. Each post is one Matrix Commander
-call with `--credentials=<state>/sending/credentials.json` and
-`--store=<state>/sending/store`, every value joined to its option by `=`.
-The words of a post, at the root or in a thread, go to it as a Matrix JSON
-event on standard input (`--event=-`), never on its command line, where any
-local user could read them; the Flow client takes its one datom as its
+`State`, rewritten whole through a rename; a memory written before the
+Configuration carried `CredentialsPath` and `StorePath` and the State its
+`Hearing` does not decode, and is configured anew. Each post is one Matrix
+Commander call with `--credentials=<CredentialsPath>` and
+`--store=<StorePath>` from the channel, every value joined to its option by
+`=`. The words of a post, at the root or in a thread, go to it as a Matrix
+JSON event on standard input (`--event=-`), never on its command line, where
+any local user could read them; the Flow client takes its one datom as its
 argument, so a heard message's words are on the Flow client's command line
 for its run. A heard message is delivered by one run of the Flow client at
 `FlowClientPath`, a `MiddleAbrupt.Living` Send to the thread's owner or,
@@ -132,19 +154,49 @@ with what came back, never taken as delivered. A client that exits non-zero
 is `Exited`, one a signal ended (the time limit among them) is `Signalled`,
 one that did not start is `Unstarted`.
 
-### Departures, pending Fable's mr54 build
+### Departures
 
-This prototype departs from the Nexus design in two ways, kept until the
-mr54 build replaces them:
+This prototype departs from the Nexus design in two ways:
 
 - The operation core and its translator run in one process: the one-shot
   command, and the hearing listener calling it in-process, build the core's
   `Messenger` over the file Memory and the Commander. The design has the
-  translator a program beside the core. This is the prototype's only.
-- The translator keeps files in the Place: the sending device's credentials
-  and store under `<state>/sending`, and the hearing device's session,
-  login time, seen, pending and undecrypted events and store under
-  `<state>/hearing`. The design has the translator keep nothing.
+  translator a program beside the core. Ruling (c) accepts this for the
+  prototype only.
+- The hearing listener keeps three files of its own under `<state>/hearing`:
+  the events pending, the undecrypted events and how far it reached (see
+  below). By ruling (b) they are what the Nexus remembers of hearing and
+  belong in the Memory, beside `since` and the events admitted, which are
+  there already; they are files until that move is made.
+
+## Rulings
+
+Rulings mr54 of the Psyche seat (Fable), unreviewed by the living; where a
+ruling of that seat goes against vision:nexus:1, the vision holds. They
+replace the earlier ruling (nzvu (a)) that the translator keeps the sending
+device's credentials and store, found in its Place.
+
+- (a) One datom. A Nexus starts with one datom, its Place, typed as
+  `Place.{ PlaceName RuntimePath StatePath }`. While no Nexus runs, the
+  one-shot takes one datom pairing the Place with the input
+  (`OneShotInput`, a type of its own that falls away when a running Nexus is
+  started with its Place and its CLI takes the input alone); the same for
+  `communication-meta`. The hearing CLI likewise takes one datom, a variant
+  per subcommand and a field per argument; listening once and listening on
+  are two variants, not a boolean.
+- (b) The translator keeps nothing of its own. The credentials path and the
+  store path are in the Configuration (Settings `CredentialsPath` and
+  `StorePath`), kept in the Memory, and reach the translator inside the
+  emission (`Channel`), as homeserver, room and the commander path do; they
+  may point under the State of the Place. The files at those paths
+  (credentials, crypto store, session) belong to the Matrix client program,
+  as a repository belongs to git. `since` and `seen` are what the Nexus
+  remembers of hearing: they live in the Memory alone.
+- (c) Core and translator in one process: accepted for the prototype only.
+  This is a departure from the line that the translator is a program beside
+  the core: here the one-shot runs the core's operation and the translator's
+  Memory and Emission in one process, and the hearing listener runs them in
+  its own.
 
 ## Tests and checks
 
@@ -167,51 +219,66 @@ base's toolchain and crate overrides but none of its crate sets, feature sets
 or checks. matrix-sdk and all it brings are in that crate alone; the core's
 checks do not see them.
 
+It takes one datom, a `HearingCommand` (`crates/core/ethos/hearing-command.ethos`,
+tentative): a variant per subcommand and a field per argument, the Place
+first. Listening once and listening on are two variants.
+
 ```sh
-communication-hearing login <state> <homeserver URL> <passphrase entry>
-communication-hearing listen <state> <room alias> [--once]
+communication-hearing 'Login.{ <Place> «<homeserver URL>» «<passphrase entry>» }'
+communication-hearing 'ListenOnce.{ <Place> «<room alias>» }'
+communication-hearing 'ListenOn.{ <Place> «<room alias>» }'
 ```
 
-Its files are under `<state>/hearing`, the directory mode 700 and each file
-600:
+`<state>` below is the `StatePath` of the Place. The hearing device's files
+are under `<state>/hearing`, the directory mode 700 and each file 600:
 
 ```text
 <state>/hearing/session.json   the homeserver, the passphrase entry's name and the session
-<state>/hearing/since          the unix milliseconds of the login
-<state>/hearing/seen           the event ids already admitted, one line per id and kind
+<state>/hearing/store          the sqlite store, encrypted by the passphrase
+<state>/hearing/sso-url        the SSO URL, while a login waits for its redirect
 <state>/hearing/pending        the events heard and not yet accepted: id and time only
 <state>/hearing/undecrypted    the encrypted events admitted as Unread, ciphertext only,
                                kept until their key arrives
 <state>/hearing/reached        the newest event time processed, where a backfill stops
-<state>/hearing/store          the sqlite store, encrypted by the passphrase
-<state>/hearing/sso-url        the SSO URL, while a login waits for its redirect
 ```
 
-`login` is the legacy SSO login. It opens no browser: it writes the SSO URL to
+The session and the store are the Matrix client's. The login's time and the
+events admitted are remembered in the Memory
+(`Hearing.{ Option<Since> Vector<Admitted> }`, an admission `Heard`, `Unread`
+or `Gap`); `pending`, `undecrypted` and `reached` are still files (see the
+departures above).
+
+`Login` is the legacy SSO login. It opens no browser: it writes the SSO URL to
 `<state>/hearing/sso-url` and waits for the redirect on the sdk's local
 server. The sqlite store is encrypted with a passphrase the program reads by
 running `gopass show -o <passphrase entry>`; the entry's name is kept in
-`session.json`, the passphrase is never printed. `login` refuses where a
-session or a store stands. It writes the login time, then the session last;
-where either is not written, the new device is logged out again and the
-store and session removed.
+`session.json`, the passphrase is never printed. `Login` refuses where a
+session or a store stands. It remembers the login time in the Memory, then
+writes the session last; where either is not written, the new device is
+logged out again and the store and session removed.
 
-`listen` refuses to start without a configured `LivingUserId` and without a
-configured `RoomId`, and where the alias it is given names another room than
-the configured `RoomId`. It hears only the living: each `m.room.message` of
-that room from the configured `LivingUserId`, with the thread root from an
-`m.thread` relation, and each event from the living it cannot decrypt as
+`ListenOnce` and `ListenOn` refuse to start without a login time in the
+Memory, without a configured `LivingUserId` and without a configured
+`RoomId`, and where the alias given names another room than the configured
+`RoomId`. They hear only the living: each `m.room.message` of that room from
+the configured `LivingUserId`, with the thread root from an `m.thread`
+relation, and each event from the living the device cannot decrypt as
 `Unread` with the event id; every other sender is skipped. An encrypted
 reaction or edit it cannot decrypt is skipped too: its relation is in the
 clear. Each event is written to `pending` as soon as its sync returns, then
 run through the core operation in this process by the commander crate's
-`OneShot::ordinary_input`, under the state lock, oldest first. It leaves
-`pending` once the operation accepted it (its `seen` line written) or refused
-it for good; any other refusal keeps it, and it is tried again. A limited
-sync is read back from the homeserver's history; an Unread is tried again
-with the keys held later, and heard once it decrypts. SIGINT and SIGTERM are
-answered at the boundary of a sync and of an event. `--once` is one sync,
-then exit, ending 1 where events are left waiting.
+`OneShot::admit`, under the state lock, oldest first: whether the Memory has
+admitted the event already is asked, the input run, and the admission
+remembered, under the one lock of that call. It leaves `pending` once the
+operation accepted it or refused it for good; any other refusal keeps it, and
+it is tried again. A limited sync is read back from the homeserver's history,
+down to an event already admitted, pending or older than `reached`; where it
+reaches none, a `Gap` is admitted, an Unread before the oldest event read. An
+Unread is tried again with the keys held later, and heard once it decrypts.
+SIGINT and SIGTERM are answered at the boundary of a sync and of an event.
+`ListenOnce` is one sync, then exit, ending 1 where events are left waiting.
+Tentative: the hearing translator writes its part of the Memory itself,
+beside the core's operations, in the one process of ruling (c).
 
 Nothing older than the login is heard (a new device's first sync carries the
 room's history); edits and images are skipped for now. It logs event ids and

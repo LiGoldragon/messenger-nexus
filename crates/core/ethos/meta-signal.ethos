@@ -1,7 +1,7 @@
 Signal
 [ flow:Address
   messenger:[ Homeserver RoomId LivingUserId CommanderPath FlowClientPath
-              Configuration Reason ] ]
+              CredentialsPath StorePath Configuration Reason Place ] ]
 [ Configure.Setting
   Observe ]
 [ Configured
@@ -12,4 +12,10 @@ Signal
             LivingUserId
             CommanderPath
             Communicator.Address
-            FlowClientPath ] ]
+            FlowClientPath
+            CredentialsPath
+            StorePath ]
+  ; Tentative: while no Nexus runs, the one-shot is given its Place with the
+  ; input, one datom. This falls away when a running Nexus is started with its
+  ; Place and its meta CLI takes the input alone.
+  OneShotInput.{ Place Input } ]

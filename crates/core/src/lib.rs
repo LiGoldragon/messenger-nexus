@@ -14,6 +14,10 @@ mod vocabulary;
 pub use vocabulary::*;
 #[path = "generated/emission.rs"]
 pub mod emission;
+/// The hearing listener's one datom. Tentative: it is the hearing
+/// translator's, typed here beside the vocabulary it names.
+#[path = "generated/hearing-command.rs"]
+pub mod hearing_command;
 #[path = "generated/memory.rs"]
 pub mod memory;
 #[path = "generated/meta-signal.rs"]

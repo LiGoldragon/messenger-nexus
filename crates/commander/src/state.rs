@@ -1,4 +1,7 @@
-//! The Place's state directory and what the translator keeps in it.
+//! The state of the Place and what the translator keeps in it: the lock and
+//! the file Memory, nothing else. The sending device's credentials and store
+//! are the Matrix client program's, at the paths the Configuration gives; they
+//! may lie under this directory, but the translator does not keep them.
 
 use std::{
     io,
@@ -6,13 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The state of a Place: the one directory the translator reads and writes.
+use messenger_core::Place;
+
+/// The State of a Place: the one directory the translator reads and writes.
 ///
 /// ```text
-/// <state>/lock                       the one lock over everything below
-/// <state>/memory                     the file Memory
-/// <state>/sending/credentials.json   the sending device's credentials
-/// <state>/sending/store              the sending device's crypto store
+/// <state>/lock     the one lock over the memory and every Matrix Commander call
+/// <state>/memory   the file Memory
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateDirectory {
@@ -22,9 +25,6 @@ pub struct StateDirectory {
 impl StateDirectory {
     const LOCK: &'static str = "lock";
     const MEMORY: &'static str = "memory";
-    const SENDING: &'static str = "sending";
-    const CREDENTIALS: &'static str = "credentials.json";
-    const STORE: &'static str = "store";
     /// The state directory's mode: its owner's alone.
     pub const DIRECTORY_MODE: u32 = 0o700;
     /// The mode of each file the translator writes in it: its owner's alone.
@@ -55,12 +55,11 @@ impl StateDirectory {
     pub fn memory_path(&self) -> PathBuf {
         self.root.join(Self::MEMORY)
     }
+}
 
-    pub fn credentials_path(&self) -> PathBuf {
-        self.root.join(Self::SENDING).join(Self::CREDENTIALS)
-    }
-
-    pub fn store_path(&self) -> PathBuf {
-        self.root.join(Self::SENDING).join(Self::STORE)
+impl From<&Place> for StateDirectory {
+    /// The State of the Place: its state path.
+    fn from(place: &Place) -> Self {
+        Self::new(&place.state_path.0)
     }
 }
