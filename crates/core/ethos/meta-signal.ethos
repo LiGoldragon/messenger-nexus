@@ -6,8 +6,7 @@ Signal
   Observe ]
 [ Configured
   Observed.Configuration
-  Refused.Reason
-  Changed.Configuration ]
+  Refused.Reason ]
 [ Setting.[ Homeserver
             RoomId
             LivingUserId

@@ -29,7 +29,6 @@ pub enum Output {
     Configured,
     Observed(messenger::Configuration),
     Refused(messenger::Reason),
-    Changed(messenger::Configuration),
 }
 #[rustfmt::skip]
 #[allow(clippy::result_large_err, clippy::ptr_arg, clippy::borrowed_box)]
