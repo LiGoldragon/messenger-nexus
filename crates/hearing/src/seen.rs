@@ -1,5 +1,6 @@
 //! The event ids already admitted, kept in a file so a second run does not
-//! hear a message twice.
+//! hear a message twice. A line is written only once the operation accepted
+//! the event; an event not accepted yet waits in [`crate::pending::Pending`].
 
 use std::{
     collections::HashSet,
@@ -12,11 +13,13 @@ use messenger_core::EventId;
 use crate::state::HearingDirectory;
 
 /// What an event was admitted as. One event may be unread first and heard
-/// later, when its key arrives, so each has its own line.
+/// later, when its key arrives, so each has its own line; a gap is marked
+/// before an event, which may itself be heard or unread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Admission {
     Heard,
     Unread,
+    Gap,
 }
 
 impl Admission {
@@ -24,6 +27,7 @@ impl Admission {
         match self {
             Self::Heard => "heard",
             Self::Unread => "unread",
+            Self::Gap => "gap",
         }
     }
 }
@@ -69,6 +73,16 @@ impl Seen {
 
     pub fn contains(&self, key: &Key) -> bool {
         self.keys.contains(&key.line())
+    }
+
+    /// Whether the event was admitted as anything.
+    pub fn knows(&self, event_id: &EventId) -> bool {
+        [Admission::Heard, Admission::Unread].into_iter().any(|admission| {
+            self.contains(&Key {
+                admission,
+                event_id: event_id.clone(),
+            })
+        })
     }
 
     /// Remembers the key, in the file first where there is one.

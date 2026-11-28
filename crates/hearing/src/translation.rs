@@ -5,9 +5,15 @@ use messenger_core::{
     Content, EventId, Text, ThreadId,
     signal::{Heard_Data, Input},
 };
-use matrix_sdk::ruma::events::room::{
-    encrypted::OriginalSyncRoomEncryptedEvent,
-    message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
+use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
+    ruma::events::{
+        AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+        room::{
+            encrypted::OriginalSyncRoomEncryptedEvent,
+            message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
+        },
+    },
 };
 
 use crate::seen::{Admission, Key, Seen};
@@ -23,6 +29,10 @@ pub enum Observation {
     Unsupported { message_type: String },
     /// An event the device could not decrypt.
     Undecryptable,
+    /// Messages may be missing before this event: the sync's timeline was
+    /// limited and the backfill did not reach what was heard before. It is
+    /// admitted as an Unread, so the living is asked to say it again.
+    Gap,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +77,31 @@ impl Observed {
         }
     }
 
+    /// A timeline event of a sync, a backfill or a fetch, decrypted where the
+    /// device holds its key: a message, an undecryptable event, or nothing
+    /// heard (a state event, a reaction, a redacted message).
+    pub fn from_timeline(event: &TimelineEvent) -> Option<Self> {
+        match event.raw().deserialize().ok()? {
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                SyncMessageLikeEvent::Original(message),
+            )) => Some(Self::from_message(&message)),
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
+                SyncMessageLikeEvent::Original(encrypted),
+            )) => Some(Self::from_encrypted(&encrypted)),
+            _ => None,
+        }
+    }
+
+    /// The mark of a gap before the event `before`, said to be the living's.
+    pub fn gap(before: &Observed, living_user: &str) -> Self {
+        Self {
+            event_id: before.event_id.clone(),
+            sender: living_user.to_owned(),
+            timestamp: before.timestamp,
+            observation: Observation::Gap,
+        }
+    }
+
     /// An m.room.encrypted the device could not decrypt.
     pub fn from_encrypted(event: &OriginalSyncRoomEncryptedEvent) -> Self {
         Self {
@@ -82,6 +117,8 @@ impl Observed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skipped {
     OwnUser,
+    /// A sender other than the configured LivingUserId: only the living is heard.
+    NotTheLiving,
     BeforeLogin,
     AlreadySeen,
     Replacement,
@@ -101,26 +138,40 @@ pub enum Verdict {
     Skip(Skipped),
 }
 
-/// Turns events into Signal inputs for one user, who is the device's own, and
-/// one login time, before which nothing is heard: a new device's first sync
+/// Turns events into Signal inputs. The device's own user is not heard; of
+/// every other sender only the living, the configured LivingUserId, is heard;
+/// and nothing before the login time is heard: a new device's first sync
 /// carries the room's history.
 #[derive(Clone, Debug)]
 pub struct Translator {
     own_user: String,
+    living_user: String,
     since: u64,
 }
 
 impl Translator {
-    pub fn new(own_user: impl Into<String>, since: u64) -> Self {
+    pub fn new(own_user: impl Into<String>, living_user: impl Into<String>, since: u64) -> Self {
         Self {
             own_user: own_user.into(),
+            living_user: living_user.into(),
             since,
         }
+    }
+
+    pub fn living_user(&self) -> &str {
+        &self.living_user
+    }
+
+    pub fn since(&self) -> u64 {
+        self.since
     }
 
     pub fn translate(&self, observed: &Observed, seen: &Seen) -> Verdict {
         if observed.sender == self.own_user {
             return Verdict::Skip(Skipped::OwnUser);
+        }
+        if observed.sender != self.living_user {
+            return Verdict::Skip(Skipped::NotTheLiving);
         }
         if observed.timestamp < self.since {
             return Verdict::Skip(Skipped::BeforeLogin);
@@ -140,6 +191,7 @@ impl Translator {
             Observation::Undecryptable => {
                 (Admission::Unread, Input::Unread(observed.event_id.clone()))
             }
+            Observation::Gap => (Admission::Gap, Input::Unread(observed.event_id.clone())),
         };
         let key = Key {
             admission,

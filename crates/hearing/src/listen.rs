@@ -1,32 +1,119 @@
 //! `communication-hearing listen <state> <room alias> [--once]`.
+//!
+//! Each sync is one `sync_once`. What its timeline brings for the room is
+//! written to the pending file as soon as it returns, and only then run
+//! through the core operation, oldest first. An event leaves the pending file
+//! once the operation accepted it, or refused it for a reason trying again
+//! cannot change; any other refusal or fault keeps it, and it and everything
+//! after it are tried again after the next sync, or on the next run.
+//!
+//! The sync token is saved by matrix-sdk before a sync returns, so nothing is
+//! ever sent twice: an event not written down is gone. Hence SIGINT and SIGTERM
+//! are answered at the boundary of a sync and of an event, never in the middle
+//! of either, and what waits is in the pending file when the run ends.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-use communication_commander::OneShot;
+use communication_commander::{Answer, Fault, FileMemory, OneShot, StateLock};
 use matrix_sdk::{
     Client, Room,
     config::SyncSettings,
-    event_handler::EventHandlerHandle,
+    room::MessagesOptions,
     ruma::{
-        OwnedRoomId, RoomAliasId,
-        events::room::{encrypted::OriginalSyncRoomEncryptedEvent, message::OriginalSyncRoomMessageEvent},
+        OwnedRoomId, RoomAliasId, UInt,
+        api::client::{filter::FilterDefinition, sync::sync_events::v3::Filter},
+        events::room::encrypted::OriginalSyncRoomEncryptedEvent,
+        serde::Raw,
     },
+    sync::SyncResponse,
 };
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use messenger_core::{
+    Configuration, EventId, FlowFailure, MatrixFailure, Refusal, operations::Remembering, signal::Output,
+};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::watch,
+};
 
 use crate::{
     encryption_settings, log,
+    pending::{Entry, PENDING_LIFETIME, Pending, Reached, UNDECRYPTED_LIFETIME, UndecryptedSet},
     saved::{Saved, read_since},
     secret::SecretEntry,
-    seen::Seen,
+    seen::{Admission, Seen},
     state::HearingDirectory,
     stop::Stop,
-    translation::{Observed, Translator, Verdict},
+    translation::{Observation, Observed, Skipped, Translator, Verdict},
 };
+
+/// The long poll of one sync.
+const POLL: Duration = Duration::from_secs(10);
+/// How long a stop waits for a sync already asked, whose events would be lost
+/// were it cut off after the token was saved.
+const GRACE: Duration = Duration::from_secs(20);
+/// How soon a queue held by a passing refusal is tried again.
+const RETRY_INTERVAL: Duration = Duration::from_secs(30);
+/// The events a sync's room timeline may carry, above the homeserver's default
+/// of ten, so a limited timeline is rarer.
+const TIMELINE_LIMIT: u32 = 100;
+/// The pages of fifty events a backfill reads at most before it marks a gap.
+const BACKFILL_PAGES: usize = 4;
+const BACKFILL_PAGE: u32 = 50;
+
+/// How one event ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// Left out by the translation: nothing to try again.
+    Skipped(Skipped),
+    /// The operation accepted it; the seen file has its line.
+    Accepted(Admission),
+    /// Refused for a reason trying again cannot change: [`refusal_is_final`].
+    Final,
+    /// Refused or faulted for a reason that may pass: kept, and tried again.
+    Transient,
+}
+
+/// Whether a refusal ends an event for good.
+///
+/// Final: `UnknownThread` (the thread is not in memory, and replying to it
+/// again finds it no more), `UnsupportedContent`, `MatrixFailure.Unobserved`
+/// (the notice may have been posted; a second try could post it twice) and
+/// `FlowFailure.Unrecognised` (the client ended well with a reply that is no
+/// Send reply: the words may be delivered, and each try would deliver them
+/// again). Every other refusal may pass, and its event is kept:
+/// `Unconfigured` and `Memory` until the Place is set right, every other
+/// `MatrixFailure` and every `FlowFailure` until the homeserver or the Flow
+/// Nexus answers. A `FlowFailure.Signalled` may have delivered: it is tried
+/// again, so the living's words are delivered twice rather than never.
+pub fn refusal_is_final(refusal: &Refusal) -> bool {
+    match refusal {
+        Refusal::UnknownThread(_) | Refusal::UnsupportedContent => true,
+        Refusal::MatrixFailure(MatrixFailure::Unobserved) => true,
+        Refusal::FlowFailure(FlowFailure::Unrecognised(_)) => true,
+        Refusal::MatrixFailure(_) | Refusal::FlowFailure(_) | Refusal::Unconfigured | Refusal::Memory(_) => false,
+    }
+}
+
+/// How the operation's answer settles an event. A fault that locked nothing
+/// is tried again; a datom or an outcome that does not read never will.
+pub fn settle_answer(answered: &Result<Answer, Fault>) -> Settled {
+    match answered {
+        Ok(answer) if !answer.refused => Settled::Accepted(Admission::Heard),
+        Ok(answer) => match OneShot::read::<Output>(&answer.text) {
+            Ok(Output::Refused(refusal)) if refusal_is_final(&refusal) => Settled::Final,
+            _ => Settled::Transient,
+        },
+        Err(Fault::State(_)) => Settled::Transient,
+        Err(Fault::Datom(_) | Fault::Unanswerable(_)) => Settled::Final,
+    }
+}
 
 /// Runs each event's input through the core operation, in this process, by the
 /// commander crate's one-shot under the state lock, and remembers what was
-/// admitted.
+/// accepted.
 pub struct Processor {
     translator: Translator,
     seen: Seen,
@@ -42,27 +129,320 @@ impl Processor {
         }
     }
 
-    /// Logs the event id and the outcome, never a message body.
-    pub fn process(&mut self, observed: &Observed) {
+    pub fn translator(&self) -> &Translator {
+        &self.translator
+    }
+
+    pub fn seen(&self) -> &Seen {
+        &self.seen
+    }
+
+    /// What the translation makes of an event, without running it.
+    pub fn verdict(&self, observed: &Observed) -> Verdict {
+        self.translator.translate(observed, &self.seen)
+    }
+
+    /// One event. Logs the event id and the outcome, never a message body.
+    pub fn process(&mut self, observed: &Observed) -> Settled {
         let id = &observed.event_id.0;
-        match self.translator.translate(observed, &self.seen) {
-            Verdict::Skip(why) => log(format!("{id}: skipped, {why:?}")),
-            Verdict::Admit(admitted) => match self.one_shot.ordinary_input(admitted.input) {
-                Ok(answer) => {
-                    log(format!("{id}: {:?} -> {}", admitted.key.admission, answer.text));
-                    if !answer.refused
-                        && let Err(error) = self.seen.record(&admitted.key)
-                    {
-                        log(format!("{id}: the seen file was not written: {error}"));
-                    }
+        let admitted = match self.verdict(observed) {
+            Verdict::Skip(why) => {
+                log(format!("{id}: skipped, {why:?}"));
+                return Settled::Skipped(why);
+            }
+            Verdict::Admit(admitted) => admitted,
+        };
+        let admission = admitted.key.admission;
+        let answered = self.one_shot.ordinary_input(admitted.input);
+        let settled = match settle_answer(&answered) {
+            Settled::Accepted(_) => Settled::Accepted(admission),
+            other => other,
+        };
+        match (&answered, &settled) {
+            (Ok(answer), Settled::Accepted(_)) => {
+                log(format!("{id}: {admission:?} -> {}", answer.text));
+                if let Err(error) = self.seen.record(&admitted.key) {
+                    log(format!("{id}: the seen file was not written: {error}"));
                 }
-                Err(fault) => log(format!("{id}: {:?} -> fault: {fault}", admitted.key.admission)),
-            },
+            }
+            (Ok(answer), Settled::Final) => log(format!("{id}: {admission:?} -> {}, refused for good", answer.text)),
+            (Ok(answer), _) => log(format!("{id}: {admission:?} -> {}, kept to try again", answer.text)),
+            (Err(fault), Settled::Final) => log(format!("{id}: {admission:?} -> fault: {fault}, for good")),
+            (Err(fault), _) => log(format!("{id}: {admission:?} -> fault: {fault}, kept to try again")),
+        }
+        settled
+    }
+
+    /// Runs the pending events, oldest first, until one is kept to try again,
+    /// one waits to be fetched, or `stopping` says so: the order the living
+    /// spoke in is the order heard. Each settled event leaves the pending file
+    /// at once; an accepted Unread joins the undecrypted set, and any other
+    /// settled event leaves it. Answers whether the queue was emptied.
+    pub fn drain(&mut self, pending: &mut Pending, undecrypted: &mut UndecryptedSet, stopping: &dyn Fn() -> bool) -> bool {
+        loop {
+            if stopping() {
+                return pending.is_empty();
+            }
+            let Some(first) = pending.entries().first() else { return true };
+            let Some(observed) = first.observed.clone() else { return false };
+            let settled = self.process(&observed);
+            if settled == Settled::Transient {
+                return false;
+            }
+            if let Some(entry) = pending.remove(&observed.event_id) {
+                match (&settled, &entry.encrypted) {
+                    (Settled::Accepted(Admission::Unread), Some(encrypted)) => {
+                        undecrypted.insert(entry.event_id.clone(), entry.timestamp, encrypted);
+                    }
+                    (Settled::Accepted(Admission::Unread), None) => {}
+                    _ => undecrypted.remove(&entry.event_id),
+                }
+            }
+            if let Err(error) = pending.save().and_then(|()| undecrypted.save()) {
+                log(format!("{}: the pending file was not written: {error}", observed.event_id.0));
+            }
         }
     }
 }
 
+/// The configuration the core holds, read under the state lock and never written.
+pub fn read_configuration(state: &Path) -> Result<Configuration, Stop> {
+    let one_shot = OneShot::new(state);
+    let _lock = StateLock::acquire(one_shot.state())
+        .map_err(|error| Stop::failed(format!("locking the state: {error}")))?;
+    FileMemory::new(one_shot.state().memory_path())
+        .recall()
+        .map(|state| state.configuration)
+        .map_err(|refusal| Stop::failed(format!("reading the configuration: {refusal:?}")))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// A stop asked by SIGINT or SIGTERM, answered at the next boundary.
+#[derive(Clone)]
+pub struct Stopping(watch::Receiver<bool>);
+
+impl Stopping {
+    /// Listens for SIGINT and SIGTERM from now on, each listener made once.
+    pub fn listen() -> Result<Self, Stop> {
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(Stop::failed)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(Stop::failed)?;
+        let (sender, receiver) = watch::channel(false);
+        tokio::spawn(async move {
+            loop {
+                let name = tokio::select! {
+                    _ = interrupt.recv() => "interrupted",
+                    _ = terminate.recv() => "terminated",
+                };
+                log(format!("{name}: stopping at the next boundary"));
+                let _ = sender.send(true);
+            }
+        });
+        Ok(Self(receiver))
+    }
+
+    pub fn asked(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    async fn wait(&mut self) {
+        while !*self.0.borrow_and_update() {
+            if self.0.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}
+
+/// One run's hearing: the pending events, the undecrypted ones and how far it
+/// reached, around the processor.
+struct Hearing<'client> {
+    client: &'client Client,
+    room_id: OwnedRoomId,
+    processor: Processor,
+    pending: Pending,
+    undecrypted: UndecryptedSet,
+    reached: Reached,
+    held_until: Option<Instant>,
+}
+
+impl Hearing<'_> {
+    fn room(&self) -> Option<Room> {
+        self.client.get_room(&self.room_id)
+    }
+
+    fn save(&self) {
+        if let Err(error) = self.pending.save().and_then(|()| self.undecrypted.save()) {
+            log(format!("the pending file was not written: {error}"));
+        }
+    }
+
+    /// Writes down what a sync brought for the room, then, where its timeline
+    /// was limited, fills the gap from the homeserver's history.
+    async fn take(&mut self, response: &SyncResponse) {
+        let Some(update) = response.rooms.joined.get(&self.room_id) else { return };
+        let entries: Vec<Entry> = update.timeline.events.iter().filter_map(Entry::from_timeline).collect();
+        let newest = entries.iter().map(|entry| entry.timestamp).max();
+        let earliest = entries.first().and_then(|entry| entry.observed.clone());
+        self.admit(entries);
+        if update.timeline.limited
+            && let Some(previous) = &update.timeline.prev_batch
+        {
+            self.backfill(previous, earliest).await;
+        }
+        if let Some(newest) = newest
+            && let Err(error) = self.reached.advance(newest)
+        {
+            log(format!("the reached file was not written: {error}"));
+        }
+    }
+
+    /// Keeps the entries the translation admits, and writes them down.
+    fn admit(&mut self, entries: Vec<Entry>) {
+        for entry in entries {
+            let Some(observed) = &entry.observed else { continue };
+            match self.processor.verdict(observed) {
+                Verdict::Admit(_) => self.pending.push(entry),
+                Verdict::Skip(why) => log(format!("{}: skipped, {why:?}", observed.event_id.0)),
+            }
+        }
+        self.save();
+    }
+
+    /// Reads the room's history back from `previous` until it meets an event
+    /// already heard, waiting, or older than what was reached; where it meets
+    /// none within its pages, the living is told messages may be missing.
+    async fn backfill(&mut self, previous: &str, earliest: Option<Observed>) {
+        let Some(room) = self.room() else { return };
+        let mut from = previous.to_owned();
+        let mut gathered = Vec::new();
+        let mut oldest = earliest;
+        let mut met = false;
+        'pages: for _ in 0..BACKFILL_PAGES {
+            let mut options = MessagesOptions::backward().from(from.as_str());
+            options.limit = UInt::from(BACKFILL_PAGE);
+            let messages = match room.messages(options).await {
+                Ok(messages) => messages,
+                Err(error) => {
+                    log(format!("the backfill was not read: {error}"));
+                    break;
+                }
+            };
+            for event in &messages.chunk {
+                let timestamp = event.raw().get_field::<u64>("origin_server_ts").ok().flatten().unwrap_or(0);
+                let known = event.event_id().is_some_and(|id| {
+                    let id = EventId(id.to_string());
+                    self.processor.seen().knows(&id) || self.pending.contains(&id)
+                });
+                if known || timestamp < self.reached.timestamp() {
+                    met = true;
+                    break 'pages;
+                }
+                if let Some(entry) = Entry::from_timeline(event) {
+                    oldest = entry.observed.clone().or(oldest);
+                    gathered.push(entry);
+                }
+            }
+            match messages.end {
+                Some(end) if !messages.chunk.is_empty() => from = end,
+                _ => {
+                    met = true;
+                    break;
+                }
+            }
+        }
+        log(format!("a limited sync, {} events read back, {}", gathered.len(), if met { "the gap is closed" } else { "the gap stays" }));
+        self.admit(gathered);
+        if !met && let Some(oldest) = oldest {
+            let gap = Observed::gap(&oldest, self.processor.translator().living_user());
+            if self.processor.process(&gap) == Settled::Transient {
+                log(format!("{}: the gap was not announced", gap.event_id.0));
+            }
+        }
+    }
+
+    /// Fetches the pending events a restart left without what was observed,
+    /// tries the undecrypted ones again with the keys held now, and lets go of
+    /// what waited too long.
+    async fn retry(&mut self) {
+        let now = now();
+        for expired in self.pending.expire(now, PENDING_LIFETIME) {
+            log(format!("{}: given up after a week not accepted", expired.event_id.0));
+        }
+        for expired in self.undecrypted.expire(now, UNDECRYPTED_LIFETIME) {
+            log(format!("{}: no key came in a day; stays unread", expired.0));
+        }
+        let Some(room) = self.room() else {
+            self.save();
+            return;
+        };
+        for event_id in self.pending.unobserved() {
+            let Ok(id) = matrix_sdk::ruma::OwnedEventId::try_from(event_id.0.as_str()) else {
+                self.pending.remove(&event_id);
+                continue;
+            };
+            match room.event(&id, None).await {
+                Ok(event) => match Entry::from_timeline(&event) {
+                    Some(entry) => self.pending.push(entry),
+                    None => {
+                        log(format!("{}: fetched, and no message any more", event_id.0));
+                        self.pending.remove(&event_id);
+                    }
+                },
+                Err(error) => {
+                    log(format!("{}: not fetched, kept: {error}", event_id.0));
+                    break;
+                }
+            }
+        }
+        let mut decrypted = Vec::new();
+        for held in self.undecrypted.events() {
+            let Ok(raw) = Raw::<OriginalSyncRoomEncryptedEvent>::from_json_string(held.encrypted.clone()) else {
+                continue;
+            };
+            if let Ok(event) = room.decrypt_event(&raw, None).await
+                && let Some(observed) = Observed::from_timeline(&event)
+                && observed.observation != Observation::Undecryptable
+            {
+                log(format!("{}: its key came; heard now", held.event_id.0));
+                decrypted.push(Entry::observed(observed, None));
+            }
+        }
+        for entry in decrypted {
+            self.pending.push(entry);
+        }
+        self.save();
+    }
+
+    /// Runs the queue, unless a passing refusal holds it and its wait is not over.
+    fn drain(&mut self, stopping: &Stopping) {
+        if self.held_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        let emptied = self.processor.drain(&mut self.pending, &mut self.undecrypted, &|| stopping.asked());
+        self.held_until = (!emptied && !stopping.asked()).then(|| Instant::now() + RETRY_INTERVAL);
+        if !self.pending.is_empty() {
+            log(format!("{} events wait to be tried again", self.pending.entries().len()));
+        }
+    }
+}
+
+/// The sync settings: a longer room timeline, and the long poll unless once.
+fn sync_settings(once: bool) -> SyncSettings {
+    let mut filter = FilterDefinition::empty();
+    filter.room.timeline.limit = Some(UInt::from(TIMELINE_LIMIT));
+    SyncSettings::default()
+        .filter(Filter::FilterDefinition(filter))
+        .timeout(if once { Duration::ZERO } else { POLL })
+}
+
 pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
+    let mut stopping = Stopping::listen()?;
     let directory = HearingDirectory::new(state);
     directory.harden().map_err(|error| Stop::Usage(format!("no hearing directory at {}: {error}", directory.root().display())))?;
     let saved = Saved::load(&directory)
@@ -70,6 +450,11 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
     let since = read_since(&directory)
         .map_err(|error| Stop::Usage(format!("the login time is not readable: {error}")))?;
     let alias = RoomAliasId::parse(alias).map_err(|error| Stop::Usage(format!("the room alias: {error}")))?;
+    let configuration = read_configuration(state)?;
+    let living_user = configuration
+        .living_user_id_option
+        .ok_or_else(|| Stop::Usage("no LivingUserId is configured, and only the living is heard: Configure.LivingUserId first".to_owned()))?
+        .0;
     let passphrase = SecretEntry::new(saved.passphrase_entry.clone())
         .read()
         .map_err(Stop::failed)?;
@@ -94,110 +479,66 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
         .await
         .map_err(|error| Stop::failed(format!("resolving the room alias: {error}")))?
         .room_id;
-    log(format!("listening as {own_user} on device {device} in {room_id}"));
-
-    let (handlers, mut receiver) = Handlers::install(&client, &room_id);
+    if let Some(configured) = &configuration.room_id_option
+        && configured.0 != room_id.as_str()
+    {
+        return Err(Stop::Usage(format!(
+            "the alias names {room_id}, and the configured RoomId is {}: they must agree",
+            configured.0
+        )));
+    }
+    log(format!("listening as {own_user} on device {device} in {room_id}, hearing {living_user}"));
     client.encryption().wait_for_e2ee_initialization_tasks().await;
 
-    let mut processor = Processor::new(
-        Translator::new(own_user, since),
-        Seen::load(directory.seen_path()).map_err(|error| Stop::failed(format!("reading the seen file: {error}")))?,
-        OneShot::new(state),
-    );
-    let settled = if once {
-        let settings = SyncSettings::default().timeout(Duration::ZERO);
-        client
-            .sync_once(settings)
-            .await
-            .map_err(|error| Stop::of_matrix("the sync", &error))?;
-        if client.get_room(&room_id).is_none() {
-            return Err(Stop::Failed(format!(
-                "this account has not joined {room_id}: it joins no room by itself"
-            )));
-        }
-        // The sync has run its handlers; removing them drops the last senders,
-        // so the channel closes once what they sent is drained.
-        handlers.remove(&client);
-        while let Some(observed) = receiver.recv().await {
-            processor.process(&observed);
-        }
-        Ok(())
-    } else {
-        sync_and_process(&client, &mut receiver, &mut processor).await
+    let seen = Seen::load(directory.seen_path()).map_err(|error| Stop::failed(format!("reading the seen file: {error}")))?;
+    let mut hearing = Hearing {
+        client: &client,
+        room_id: room_id.clone(),
+        processor: Processor::new(Translator::new(own_user, living_user, since), seen, OneShot::new(state)),
+        pending: Pending::load(directory.pending_path()).map_err(|error| Stop::failed(format!("reading the pending file: {error}")))?,
+        undecrypted: UndecryptedSet::load(directory.undecrypted_path())
+            .map_err(|error| Stop::failed(format!("reading the undecrypted file: {error}")))?,
+        reached: Reached::load(directory.reached_path(), since)
+            .map_err(|error| Stop::failed(format!("reading the reached file: {error}")))?,
+        held_until: None,
     };
+    hearing.retry().await;
+    hearing.drain(&stopping);
+
+    let settings = sync_settings(once);
+    let mut first = true;
+    let settled = loop {
+        if stopping.asked() {
+            break Ok(());
+        }
+        let syncing = client.sync_once(settings.clone());
+        tokio::pin!(syncing);
+        let synced = tokio::select! {
+            synced = &mut syncing => synced,
+            () = stopping.wait() => match tokio::time::timeout(GRACE, &mut syncing).await {
+                Ok(synced) => synced,
+                Err(_) => {
+                    log("the sync did not return in time; stopped without it");
+                    break Ok(());
+                }
+            },
+        };
+        let response = match synced {
+            Ok(response) => response,
+            Err(error) => break Err(Stop::of_matrix("the sync", &error)),
+        };
+        if first && client.get_room(&room_id).is_none() {
+            break Err(Stop::Failed(format!("this account has not joined {room_id}: it joins no room by itself")));
+        }
+        first = false;
+        hearing.take(&response).await;
+        hearing.retry().await;
+        hearing.drain(&stopping);
+        if once {
+            break Ok(());
+        }
+    };
+    hearing.save();
     let _ = directory.harden();
     settled
-}
-
-/// The two event handlers that send what they hear in one room down a channel.
-///
-/// Each handler the client holds keeps a sender of that channel, so the channel
-/// closes only when the handlers are removed: [`Handlers::remove`] removes them
-/// and drops the sender kept here.
-pub struct Handlers {
-    handles: Vec<EventHandlerHandle>,
-    sender: UnboundedSender<Observed>,
-}
-
-impl Handlers {
-    pub fn install(client: &Client, room_id: &OwnedRoomId) -> (Self, UnboundedReceiver<Observed>) {
-        let (sender, receiver) = unbounded_channel::<Observed>();
-        let message = {
-            let (sender, wanted) = (sender.clone(), room_id.clone());
-            client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
-                let (sender, wanted) = (sender.clone(), wanted.clone());
-                async move {
-                    if room.room_id() == wanted {
-                        let _ = sender.send(Observed::from_message(&event));
-                    }
-                }
-            })
-        };
-        let encrypted = {
-            let (sender, wanted) = (sender.clone(), room_id.clone());
-            client.add_event_handler(move |event: OriginalSyncRoomEncryptedEvent, room: Room| {
-                let (sender, wanted) = (sender.clone(), wanted.clone());
-                async move {
-                    if room.room_id() == wanted {
-                        let _ = sender.send(Observed::from_encrypted(&event));
-                    }
-                }
-            })
-        };
-        let handlers = Self {
-            handles: vec![message, encrypted],
-            sender,
-        };
-        (handlers, receiver)
-    }
-
-    /// Removes the handlers from the client, and with them every sender.
-    pub fn remove(self, client: &Client) {
-        for handle in self.handles {
-            client.remove_event_handler(handle);
-        }
-        drop(self.sender);
-    }
-}
-
-/// The long sync, processed event by event, until interrupted or the sync ends.
-async fn sync_and_process(
-    client: &Client,
-    receiver: &mut UnboundedReceiver<Observed>,
-    processor: &mut Processor,
-) -> Result<(), Stop> {
-    let syncing = client.sync(SyncSettings::default());
-    tokio::pin!(syncing);
-    loop {
-        tokio::select! {
-            Some(observed) = receiver.recv() => processor.process(&observed),
-            ended = &mut syncing => {
-                return ended.map_err(|error| Stop::of_matrix("the sync", &error));
-            }
-            _ = tokio::signal::ctrl_c() => {
-                log("interrupted");
-                return Ok(());
-            }
-        }
-    }
 }

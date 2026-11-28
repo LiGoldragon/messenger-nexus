@@ -4,13 +4,14 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
 
-use communication_commander::OneShot;
+use communication_commander::{Answer, Fault, OneShot};
 use communication_hearing::{
-    listen::Processor,
-    seen::Seen,
+    listen::{Processor, Settled, read_configuration, refusal_is_final, settle_answer},
+    pending::{Entry, Pending, UndecryptedSet},
+    seen::{Admission, Key, Seen},
     translation::{Observation, Observed, Translator},
 };
-use messenger_core::{EventId, ThreadId};
+use messenger_core::{EventId, FlowFailure, MatrixFailure, Reason, Refusal, ThreadId, signal::Output};
 
 const LOGIN_TIME: u64 = 1_000;
 
@@ -46,16 +47,26 @@ fn stub(directory: &Path, name: &str, body: &str) -> PathBuf {
     program
 }
 
-fn text(event_id: &str, thread: Option<&str>) -> Observed {
+const LIVING: &str = "@li:matrix.org";
+
+fn said(event_id: &str, thread: Option<&str>, body: &str, timestamp: u64) -> Observed {
     Observed {
         event_id: EventId(event_id.into()),
-        sender: "@li:matrix.org".into(),
-        timestamp: LOGIN_TIME + 1,
+        sender: LIVING.into(),
+        timestamp,
         observation: Observation::Text {
             thread: thread.map(|root| ThreadId(root.into())),
-            text: "Use it an hour before it expires.".into(),
+            text: body.into(),
         },
     }
+}
+
+fn text(event_id: &str, thread: Option<&str>) -> Observed {
+    said(event_id, thread, "Use it an hour before it expires.", LOGIN_TIME + 1)
+}
+
+fn never() -> bool {
+    false
 }
 
 fn unreadable(event_id: &str) -> Observed {
@@ -73,13 +84,14 @@ fn configure(state: &Path, commander: &Path, flow: &Path) {
         format!("Configure.CommanderPath.«{}»", commander.display()),
         "Configure.Communicator.{ Psyche core Fable }".to_owned(),
         format!("Configure.FlowClientPath.«{}»", flow.display()),
+        format!("Configure.LivingUserId.«{LIVING}»"),
     ] {
         assert_eq!(one_shot.meta(&datom).unwrap().text, "Configured");
     }
 }
 
 fn processor(state: &Path, seen: Seen) -> Processor {
-    Processor::new(Translator::new("@nexus:matrix.org", LOGIN_TIME), seen, OneShot::new(state))
+    Processor::new(Translator::new("@nexus:matrix.org", LIVING, LOGIN_TIME), seen, OneShot::new(state))
 }
 
 fn argv(program: &Path) -> String {
@@ -115,10 +127,175 @@ fn a_refused_heard_is_not_remembered() {
     let scratch = Scratch::new("refused");
     let state = scratch.0.join("state");
     let seen_path = scratch.0.join("seen");
-    // Nothing is configured: the operation refuses.
+    // Nothing is configured: the operation refuses, for a reason that may pass.
     let mut refusing = processor(&state, Seen::load(&seen_path).unwrap());
-    refusing.process(&text("$a", Some("$root")));
+    assert_eq!(refusing.process(&text("$a", None)), Settled::Transient);
     assert!(!seen_path.exists());
+}
+
+#[test]
+fn an_event_refused_for_a_passing_reason_waits_and_is_heard_on_the_next_run() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("waits");
+    let state = scratch.0.join("state");
+    let (seen_path, pending_path) = (scratch.0.join("seen"), scratch.0.join("pending"));
+    let mut pending = Pending::load(&pending_path).unwrap();
+    pending.push(Entry::observed(text("$a", None), None));
+    pending.save().unwrap();
+
+    // Unconfigured: kept, in the file too.
+    let mut first = processor(&state, Seen::load(&seen_path).unwrap());
+    assert!(!first.drain(&mut pending, &mut UndecryptedSet::in_memory(), &never));
+    assert_eq!(fs::read_to_string(&pending_path).unwrap(), format!("$a {}\n", LOGIN_TIME + 1));
+    assert!(!seen_path.exists(), "nothing is remembered as seen before it is accepted");
+
+    // The next run reads the pending file back; the event waits to be fetched.
+    let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
+    let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
+    configure(&state, &commander, &flow);
+    let mut second = processor(&state, Seen::load(&seen_path).unwrap());
+    let mut restarted = Pending::load(&pending_path).unwrap();
+    assert_eq!(restarted.unobserved(), vec![EventId("$a".into())]);
+    assert!(!second.drain(&mut restarted, &mut UndecryptedSet::in_memory(), &never), "an unfetched event holds the queue");
+    assert_eq!(argv(&flow), "");
+
+    // Fetched again, it is heard once, and leaves the pending file.
+    restarted.push(Entry::observed(text("$a", None), None));
+    assert!(second.drain(&mut restarted, &mut UndecryptedSet::in_memory(), &never));
+    assert_eq!(argv(&flow).matches("Send.{").count(), 1);
+    assert_eq!(fs::read_to_string(&pending_path).unwrap(), "");
+    assert!(Seen::load(&seen_path).unwrap().contains(&Key { admission: Admission::Heard, event_id: EventId("$a".into()) }));
+}
+
+#[test]
+fn a_flow_that_fails_holds_the_queue_in_the_order_spoken() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("order");
+    let state = scratch.0.join("state");
+    let ready = scratch.0.join("ready");
+    let flow = stub(
+        &scratch.0,
+        "flow",
+        &format!("[ -f '{}' ] || exit 1\necho 'SendAccepted.{{ m2x9 0 Queued }}'", ready.display()),
+    );
+    let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
+    configure(&state, &commander, &flow);
+    let mut processor = processor(&state, Seen::in_memory());
+    let mut pending = Pending::in_memory();
+    // Pushed out of order; kept in the order of their time.
+    pending.push(Entry::observed(said("$second", None, "Second.", LOGIN_TIME + 2), None));
+    pending.push(Entry::observed(said("$first", None, "First.", LOGIN_TIME + 1), None));
+
+    assert!(!processor.drain(&mut pending, &mut UndecryptedSet::in_memory(), &never));
+    assert_eq!(argv(&flow).matches("Send.{").count(), 1, "the second waits behind the first");
+    assert_eq!(pending.entries().len(), 2);
+
+    fs::write(&ready, "").unwrap();
+    assert!(processor.drain(&mut pending, &mut UndecryptedSet::in_memory(), &never));
+    let delivered = argv(&flow);
+    let (first, second) = (delivered.rfind("First.").unwrap(), delivered.rfind("Second.").unwrap());
+    assert!(first < second, "heard in the order spoken: {delivered}");
+}
+
+#[test]
+fn a_reply_to_an_unknown_thread_is_settled_for_good() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("unknown");
+    let state = scratch.0.join("state");
+    let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
+    let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
+    configure(&state, &commander, &flow);
+    let mut processor = processor(&state, Seen::in_memory());
+    let mut pending = Pending::in_memory();
+    pending.push(Entry::observed(text("$reply", Some("$nowhere")), None));
+    pending.push(Entry::observed(said("$next", None, "Next.", LOGIN_TIME + 2), None));
+    assert!(processor.drain(&mut pending, &mut UndecryptedSet::in_memory(), &never));
+    assert_eq!(argv(&flow).matches("Send.{").count(), 1, "the next is heard; the unknown thread is not retried");
+    assert!(!processor.seen().knows(&EventId("$reply".into())));
+}
+
+#[test]
+fn a_stop_leaves_every_event_pending() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("stop");
+    let state = scratch.0.join("state");
+    let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
+    let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
+    configure(&state, &commander, &flow);
+    let mut processor = processor(&state, Seen::in_memory());
+    let pending_path = scratch.0.join("pending");
+    let mut pending = Pending::load(&pending_path).unwrap();
+    pending.push(Entry::observed(text("$a", None), None));
+    pending.save().unwrap();
+    assert!(!processor.drain(&mut pending, &mut UndecryptedSet::in_memory(), &|| true));
+    assert_eq!(argv(&flow), "");
+    assert_eq!(Pending::load(&pending_path).unwrap().unobserved(), vec![EventId("$a".into())]);
+}
+
+#[test]
+fn an_unread_waits_for_its_key_and_is_heard_when_it_decrypts() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("late-key");
+    let state = scratch.0.join("state");
+    let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
+    let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$notice\"}'");
+    configure(&state, &commander, &flow);
+    let mut processor = processor(&state, Seen::in_memory());
+    let undecrypted_path = scratch.0.join("undecrypted");
+    let mut undecrypted = UndecryptedSet::load(&undecrypted_path).unwrap();
+    let mut pending = Pending::in_memory();
+    pending.push(Entry::observed(unreadable("$late"), Some("{\n \"ciphertext\": \"sealed\" }".into())));
+    assert!(processor.drain(&mut pending, &mut undecrypted, &never));
+    assert_eq!(argv(&commander).matches("-m").count(), 1, "the notice is posted");
+    let kept = UndecryptedSet::load(&undecrypted_path).unwrap();
+    assert_eq!(kept.events().len(), 1);
+    assert_eq!(kept.events()[0].encrypted, r#"{"ciphertext":"sealed"}"#, "kept on one line");
+
+    // Its key came: the decrypted event is heard, and leaves the set.
+    pending.push(Entry::observed(text("$late", None), None));
+    assert!(processor.drain(&mut pending, &mut undecrypted, &never));
+    assert_eq!(argv(&flow).matches("Send.{").count(), 1);
+    assert!(UndecryptedSet::load(&undecrypted_path).unwrap().events().is_empty());
+}
+
+#[test]
+fn which_refusals_are_final() {
+    let answer = |output: Output| Ok::<_, Fault>(Answer { text: OneShot::write(&output), refused: true });
+    for (refusal, final_) in [
+        (Refusal::UnknownThread(ThreadId("$x".into())), true),
+        (Refusal::UnsupportedContent, true),
+        (Refusal::MatrixFailure(MatrixFailure::Unobserved), true),
+        (Refusal::Unconfigured, false),
+        (Refusal::Memory(Reason("unreadable".into())), false),
+        (Refusal::MatrixFailure(MatrixFailure::Unreachable), false),
+        (Refusal::MatrixFailure(MatrixFailure::Forbidden), false),
+        (Refusal::FlowFailure(FlowFailure::Unrecognised("".into())), true),
+        (Refusal::FlowFailure(FlowFailure::Signalled), false),
+        (Refusal::FlowFailure(FlowFailure::Exited(messenger_core::ExitStatus(1))), false),
+        (Refusal::FlowFailure(FlowFailure::Refused("SendRefused".into())), false),
+    ] {
+        assert_eq!(refusal_is_final(&refusal), final_, "{refusal:?}");
+        let settled = settle_answer(&answer(Output::Refused(refusal.clone())));
+        assert_eq!(settled, if final_ { Settled::Final } else { Settled::Transient }, "{refusal:?}");
+    }
+    assert_eq!(settle_answer(&Err(Fault::State("locking".into()))), Settled::Transient);
+    assert_eq!(settle_answer(&Err(Fault::Datom("bad".into()))), Settled::Final);
+    assert!(matches!(
+        settle_answer(&Ok(Answer { text: OneShot::write(&Output::HeardAccepted), refused: false })),
+        Settled::Accepted(_)
+    ));
+}
+
+#[test]
+fn the_living_is_read_from_the_configuration() {
+    let _one = one_stub_at_a_time();
+    let scratch = Scratch::new("living");
+    let state = scratch.0.join("state");
+    assert_eq!(read_configuration(&state).unwrap().living_user_id_option, None);
+    let flow = stub(&scratch.0, "flow", "true");
+    configure(&state, &flow, &flow);
+    let configuration = read_configuration(&state).unwrap();
+    assert_eq!(configuration.living_user_id_option.unwrap().0, LIVING);
 }
 
 #[test]

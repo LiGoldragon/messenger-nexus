@@ -13,6 +13,10 @@ use std::{
 /// <state>/hearing/sso-url        the SSO URL, while a login waits for its redirect
 /// <state>/hearing/seen           the event ids already admitted, one per line
 /// <state>/hearing/since          the unix milliseconds of the login
+/// <state>/hearing/pending        the events heard and not accepted yet: id and time
+/// <state>/hearing/undecrypted    the encrypted events admitted as Unread, kept
+///                                (ciphertext only) until their key arrives
+/// <state>/hearing/reached        the newest event time processed, where a backfill stops
 /// ```
 ///
 /// Directories are mode 700 and files 600: the process holds no umask of its
@@ -54,6 +58,18 @@ impl HearingDirectory {
         self.root.join("since")
     }
 
+    pub fn pending_path(&self) -> PathBuf {
+        self.root.join("pending")
+    }
+
+    pub fn undecrypted_path(&self) -> PathBuf {
+        self.root.join("undecrypted")
+    }
+
+    pub fn reached_path(&self) -> PathBuf {
+        self.root.join("reached")
+    }
+
     /// Makes the directory and its store directory, mode 700.
     pub fn prepare(&self) -> io::Result<()> {
         let mut builder = DirBuilder::new();
@@ -73,6 +89,16 @@ impl HearingDirectory {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
         file.sync_all()
+    }
+
+    /// Replaces a file of mode 600 whole: written beside it, then renamed over
+    /// it, so a reader sees the old file or the new and never half of either.
+    pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".writing");
+        let writing = path.with_file_name(name);
+        Self::write_private(&writing, bytes)?;
+        fs::rename(&writing, path)
     }
 
     /// Appends a line to a file of mode 600, making it if it is not there.

@@ -29,6 +29,7 @@
 
 pub mod listen;
 pub mod login;
+pub mod pending;
 pub mod saved;
 pub mod secret;
 pub mod seen;

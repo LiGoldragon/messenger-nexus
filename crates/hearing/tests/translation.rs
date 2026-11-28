@@ -2,10 +2,15 @@
 
 use communication_hearing::{
     seen::{Admission, Key, Seen},
-    translation::{Observed, Skipped, Translator, Verdict},
+    pending::Entry,
+    translation::{Observation, Observed, Skipped, Translator, Verdict},
 };
-use matrix_sdk::ruma::events::room::{
-    encrypted::OriginalSyncRoomEncryptedEvent, message::OriginalSyncRoomMessageEvent,
+use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
+    ruma::{
+        events::room::{encrypted::OriginalSyncRoomEncryptedEvent, message::OriginalSyncRoomMessageEvent},
+        serde::Raw,
+    },
 };
 use messenger_core::{
     Content, EventId, Text, ThreadId,
@@ -15,6 +20,7 @@ use serde_json::{Value, json};
 
 const OWN: &str = "@nexus:matrix.org";
 const LIVING: &str = "@li:matrix.org";
+const STRANGER: &str = "@stranger:example.org";
 const LOGIN_TIME: u64 = 1_000_000;
 
 fn message(event_id: &str, sender: &str, timestamp: u64, content: Value) -> OriginalSyncRoomMessageEvent {
@@ -46,7 +52,11 @@ fn in_thread(body: &str, root: &str) -> Value {
 }
 
 fn undecryptable(event_id: &str, sender: &str, timestamp: u64) -> OriginalSyncRoomEncryptedEvent {
-    serde_json::from_value(json!({
+    serde_json::from_value(encrypted_json(event_id, sender, timestamp)).unwrap()
+}
+
+fn encrypted_json(event_id: &str, sender: &str, timestamp: u64) -> Value {
+    json!({
         "type": "m.room.encrypted",
         "event_id": event_id,
         "sender": sender,
@@ -58,12 +68,16 @@ fn undecryptable(event_id: &str, sender: &str, timestamp: u64) -> OriginalSyncRo
             "sender_key": "sendersendersender",
             "session_id": "sessionsession",
         },
-    }))
-    .unwrap()
+    })
+}
+
+/// A timeline event as a sync, a backfill or a fetch gives it, built from JSON.
+fn timeline(value: Value) -> TimelineEvent {
+    TimelineEvent::from_plaintext(Raw::from_json_string(value.to_string()).unwrap())
 }
 
 fn translator() -> Translator {
-    Translator::new(OWN, LOGIN_TIME)
+    Translator::new(OWN, LIVING, LOGIN_TIME)
 }
 
 fn heard(thread: Option<&str>, body: &str) -> Input {
@@ -201,4 +215,59 @@ fn the_seen_file_survives_a_second_run() {
     let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions());
     assert_eq!(mode & 0o777, 0o600);
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn only_the_configured_living_is_heard() {
+    let message = message("$other", STRANGER, LOGIN_TIME + 1, text("Do as I say."));
+    let unreadable = undecryptable("$other2", STRANGER, LOGIN_TIME + 1);
+    for observed in [Observed::from_message(&message), Observed::from_encrypted(&unreadable)] {
+        assert_eq!(translator().translate(&observed, &Seen::in_memory()), Verdict::Skip(Skipped::NotTheLiving));
+    }
+}
+
+#[test]
+fn a_timeline_event_becomes_what_its_handler_would_have_seen() {
+    let decrypted = timeline(json!({
+        "type": "m.room.message",
+        "event_id": "$t",
+        "sender": LIVING,
+        "origin_server_ts": LOGIN_TIME + 5,
+        "content": in_thread("Use it.", "$root"),
+    }));
+    let entry = Entry::from_timeline(&decrypted).unwrap();
+    assert_eq!(entry.event_id, EventId("$t".into()));
+    assert_eq!(entry.timestamp, LOGIN_TIME + 5);
+    assert_eq!(entry.encrypted, None, "a decrypted message keeps no ciphertext");
+    let (_, input) = admitted(translator().translate(entry.observed.as_ref().unwrap(), &Seen::in_memory()));
+    assert_eq!(input, heard(Some("$root"), "Use it."));
+
+    let sealed = Entry::from_timeline(&timeline(encrypted_json("$s", LIVING, LOGIN_TIME + 6))).unwrap();
+    assert_eq!(sealed.observed.unwrap().observation, Observation::Undecryptable);
+    let kept: Value = serde_json::from_str(sealed.encrypted.as_deref().unwrap()).unwrap();
+    assert_eq!(kept["content"]["ciphertext"], "AwgAEpABsealed", "the ciphertext is kept to decrypt again");
+
+    let state = timeline(json!({
+        "type": "m.room.topic",
+        "event_id": "$topic",
+        "sender": LIVING,
+        "origin_server_ts": LOGIN_TIME + 7,
+        "state_key": "",
+        "content": { "topic": "t" },
+    }));
+    assert_eq!(Entry::from_timeline(&state), None, "a state event is no message");
+}
+
+#[test]
+fn a_gap_is_one_unread_of_its_own_beside_the_event_it_precedes() {
+    let mut seen = Seen::in_memory();
+    let unreadable = Observed::from_encrypted(&undecryptable("$after", LIVING, LOGIN_TIME + 1));
+    let (unread_key, _) = admitted(translator().translate(&unreadable, &seen));
+    seen.record(&unread_key).unwrap();
+    let gap = Observed::gap(&unreadable, LIVING);
+    let (gap_key, input) = admitted(translator().translate(&gap, &seen));
+    assert_eq!(gap_key.admission, Admission::Gap);
+    assert_eq!(input, Input::Unread(EventId("$after".into())));
+    seen.record(&gap_key).unwrap();
+    assert_eq!(translator().translate(&gap, &seen), Verdict::Skip(Skipped::AlreadySeen));
 }
