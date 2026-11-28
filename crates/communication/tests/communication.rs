@@ -1,7 +1,9 @@
-//! The Communication Nexus held as an organism, with the emit's program
-//! replaced by a fake: what step 1 of the brief asks, each a test that runs.
-//! The fake reads its rehearsal from the first word of the post's last line:
-//! `slow <seconds>`, `refuse`, `lose`; anything else is posted at once.
+//! The Communication Nexus held as an organism, its emit the Commander of
+//! communication-commander, with the program it runs a fake and its state a
+//! temporary directory: nothing is posted anywhere. The fake reads its
+//! rehearsal from the first word of the post's last line: `slow <seconds>`,
+//! `refuse`, `lose`; anything else is posted at once. It takes the post from
+//! `-m`, or from the Matrix event on its standard input with `-e -`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -9,30 +11,44 @@ use std::time::Duration;
 use communication::signal::{Input, Open_Data, Opened_Data, Output, Refused_Data, Say_Data};
 use communication::{
     Address, Channel, CommanderPath, Communicator, Configuration, Content, EventId, Homeserver,
-    MatrixFailure, Post, PostId, Room, State, Subject, Text, Thread, ThreadId,
+    MatrixFailure, Post, PostId, RoomId, State, Subject, Text, Thread, ThreadId, Translator,
 };
+use communication_commander::{StateDirectory, StateLock};
 use organic_runtime::trace::{Event, Organ, Step, Trace};
 use organic_runtime::{Bound, Death};
 use tokio::time::Instant;
 
-const FAKE: &str = r#"#!/bin/sh
+const FAKE: &str = r##"#!/bin/sh
+message=
+event=
 while [ $# -gt 0 ]; do
   case "$1" in
-    --message) message="$2"; shift 2;;
-    --thread) thread="$2"; shift 2;;
+    -m) message="$2"; shift 2;;
+    -e) event=$(cat); shift 2;;
     *) shift;;
   esac
 done
+thread=
+if [ -n "$event" ]; then
+  message=$(printf '%s' "$event" | sed -n 's/.*"body":"\([^"]*\)".*/\1/p')
+  thread=$(printf '%s' "$event" | sed -n 's/.*"event_id":"\([^"]*\)".*/\1/p')
+fi
 line=$(printf '%s\n' "$message" | tail -n 1)
 printf '%s|%s\n' "$line" "$thread" >> "$(dirname "$0")/calls"
 set -- $line
 case "$1" in
-  slow) sleep "$2"; echo "\$fake-$$";;
+  slow) sleep "$2"; printf '{"event_id": "%s"}\n' "\$fake-$$";;
   refuse) echo Forbidden >&2; exit 1;;
   lose) kill -9 $$;;
-  *) echo "\$fake-$$";;
+  *) printf '{"event_id": "%s"}\n' "\$fake-$$";;
 esac
-"#;
+"##;
+
+/// The state every test's translator is started on: one temporary directory
+/// for the process, as the translator is started once in a process.
+fn state() -> StateDirectory {
+    StateDirectory::new(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("communication-state"))
+}
 
 /// One test's fake program, its record of calls, and the organism's trace.
 struct Probe {
@@ -42,6 +58,7 @@ struct Probe {
 
 impl Probe {
     fn new(name: &str) -> Self {
+        Translator::start(state().root()).expect("the translator starts on the test state");
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("the test directory is made");
@@ -59,7 +76,7 @@ impl Probe {
     fn channel(&self) -> Channel {
         Channel {
             homeserver: Homeserver("https://matrix.example".to_owned()),
-            room: Room("#room:matrix.example".to_owned()),
+            room_id: RoomId("#room:matrix.example".to_owned()),
             commander_path: CommanderPath(
                 self.directory
                     .join("matrix-commander")
@@ -215,7 +232,7 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
     let probe = Probe::new("rooted_sets_the_post_posted");
     let (handle, life) = communication::organism::Organism::start(probe.seed());
     Probe::open(&handle, "The reset rule is published.").await;
-    let State::Posted(event_id) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
+    let State::Posted(Some(event_id)) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
         panic!("the root was not posted");
     };
     assert!(
@@ -226,9 +243,11 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
         Probe::say(&handle, ThreadId(1), "The module is landed.").await,
         Output::Said(PostId(2))
     );
-    let State::Posted(said_event) = Probe::landed(&handle, ThreadId(1), PostId(2)).await else {
-        panic!("the Say was not posted");
-    };
+    assert_eq!(
+        Probe::landed(&handle, ThreadId(1), PostId(2)).await,
+        State::Posted(None),
+        "a post in a thread is Posted with no EventId: the Commander brings none"
+    );
     assert_eq!(
         Probe::show(&handle, ThreadId(1)).await,
         Thread {
@@ -239,12 +258,12 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
                 Post {
                     post_id: PostId(1),
                     content: Probe::text("The reset rule is published."),
-                    state: State::Posted(event_id.clone()),
+                    state: State::Posted(Some(event_id.clone())),
                 },
                 Post {
                     post_id: PostId(2),
                     content: Probe::text("The module is landed."),
-                    state: State::Posted(said_event),
+                    state: State::Posted(None),
                 },
             ],
         }
@@ -294,7 +313,9 @@ async fn a_say_waits_for_its_root() {
     );
     assert_eq!(
         Probe::landed(&handle, refused_root.thread_id, refused_root.post_id).await,
-        State::Refused(MatrixFailure::Forbidden)
+        State::Refused(MatrixFailure::Other(
+            "the commander exited with status 1: Forbidden".to_owned()
+        ))
     );
     assert_eq!(
         Probe::state(&handle, refused_root.thread_id, PostId(5)).await,
@@ -450,5 +471,32 @@ async fn one_notice_for_what_could_not_be_read() {
         .await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(probe.calls().len(), 2, "heard quiets the notice");
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// The emission waits for the lock over the state, which a one-shot call
+/// holds for the whole of its call, and goes when it is released.
+#[tokio::test]
+async fn an_emission_waits_for_the_state_lock() {
+    let probe = Probe::new("an_emission_waits_for_the_state_lock");
+    let (handle, life) = communication::organism::Organism::start(probe.seed());
+    let held = StateLock::acquire(&state()).expect("the test holds the state lock");
+    let opened = Probe::open(&handle, "while the lock is held").await;
+    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        Probe::state(&handle, opened.thread_id, opened.post_id).await,
+        State::Flying
+    );
+    assert!(
+        probe.calls().is_empty(),
+        "nothing was posted under a held lock"
+    );
+    drop(held);
+    assert!(matches!(
+        Probe::landed(&handle, opened.thread_id, opened.post_id).await,
+        State::Posted(Some(_))
+    ));
+    assert_eq!(probe.calls().len(), 1);
     assert_eq!(life.stop().await, Death::Stopped);
 }

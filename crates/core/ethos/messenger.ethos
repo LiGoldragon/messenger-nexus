@@ -10,14 +10,17 @@ Library
   Homeserver.String
   RoomId.String
   LivingUserId.String
-  CredentialPath.String
-  CryptoStorePath.String
+  ; Tentative name: the path of the matrix-commander executable.
+  CommanderPath.String
   FlowClientPath.String
+  ; What the room is reached through: the one configured part an emission to
+  ; the room carries. The sending device's credentials and store are the
+  ; translator's, found in its Place.
+  Channel.{ Homeserver RoomId CommanderPath }
   Configuration.{ Option<Homeserver>
                   Option<RoomId>
                   Option<LivingUserId>
-                  Option<CredentialPath>
-                  Option<CryptoStorePath>
+                  Option<CommanderPath>
                   Option<Address>
                   Option<FlowClientPath> }
   ; Tentative SDK failure taxonomy, ruled by Opus; no synthetic exit codes.

@@ -2,31 +2,23 @@
 //! ethos-zero would generate it from the four files of Proposal 9 of
 //! { Psyche messaging Fable }, every name tentative. Nothing here is written
 //! by hand in the real system: the bodies are in `bodies.rs`, and the emit of
-//! each emission, the translator's part, in `translator.rs`.
+//! each emission, the translator's part, in `commander.rs`, where it is the
+//! Commander of the crate communication-commander. The types the Commander
+//! speaks, the Channel and what it is made of, the Content and the
+//! MatrixFailure, are messenger-core's, taken here as they stand: one
+//! contract, one source.
 //!
 //! ```ethos sketch
 //! Library
-//! [ :flow:[ Address ] ]
-//! [ Subject.String
-//!   Text.String
-//!   FilePath.String
-//!   ThreadId.Integer
+//! [ :flow:[ Address ]
+//!   :messenger:[ Subject Text FilePath Homeserver RoomId CommanderPath
+//!                Content Channel MatrixFailure ] ]
+//! [ ThreadId.Integer
 //!   PostId.Integer
 //!   EventId.String
-//!   Homeserver.String
-//!   Room.String
-//!   CommanderPath.String
-//!   Content.[ Text
-//!             Image.FilePath ]
-//!   Channel.{ Homeserver Room CommanderPath }
-//!   MatrixFailure.[ Unreachable
-//!                   Forbidden
-//!                   UnknownRoom
-//!                   Encryption
-//!                   Other.String ]
 //!   State.[ Waiting
 //!           Flying
-//!           Posted.EventId
+//!           Posted.Option<EventId>
 //!           Refused.MatrixFailure
 //!           Unobserved
 //!           Rootless ]
@@ -69,7 +61,7 @@
 //!   PostUnreadable.Channel ]
 //! [ Rooting.[ Rooted.{ PostId EventId }
 //!             Unrooted.{ PostId MatrixFailure } ]
-//!   Posting.[ Posted.{ PostId EventId }
+//!   Posting.[ Posted.PostId
 //!             Unposted.{ PostId MatrixFailure } ]
 //!   Announcing.[ Announced
 //!                Unannounced.MatrixFailure ] ]
@@ -97,30 +89,13 @@
 #![allow(non_camel_case_types)]
 
 mod bodies;
-mod translator;
+mod commander;
 
+pub use commander::{Translator, Unstartable};
 pub use flow::Address;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct Subject(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct Text(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct FilePath(pub String);
+pub use messenger_core::{
+    Channel, CommanderPath, Content, FilePath, Homeserver, MatrixFailure, RoomId, Subject, Text,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(
@@ -148,65 +123,10 @@ pub struct EventId(pub String);
     feature = "datom",
     derive(datom_codec::Datomizable, datom_codec::Composing)
 )]
-pub struct Homeserver(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct Room(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct CommanderPath(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub enum Content {
-    Text(Text),
-    Image(FilePath),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub struct Channel {
-    pub homeserver: Homeserver,
-    pub room: Room,
-    pub commander_path: CommanderPath,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
-pub enum MatrixFailure {
-    Unreachable,
-    Forbidden,
-    UnknownRoom,
-    Encryption,
-    Other(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "datom",
-    derive(datom_codec::Datomizable, datom_codec::Composing)
-)]
 pub enum State {
     Waiting,
     Flying,
-    Posted(EventId),
+    Posted(Option<EventId>),
     Refused(MatrixFailure),
     Unobserved,
     Rootless,
@@ -395,12 +315,6 @@ pub mod emission {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Posted_Data {
-        pub post_id: PostId,
-        pub event_id: EventId,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Unposted_Data {
         pub post_id: PostId,
         pub matrix_failure: MatrixFailure,
@@ -408,7 +322,7 @@ pub mod emission {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Posting_Data {
-        Posted(Posted_Data),
+        Posted(PostId),
         Unposted(Unposted_Data),
     }
 
@@ -430,7 +344,8 @@ pub mod emission {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct PostUnreadable_Data(pub Channel);
 
-    /// Each emission is emitted by its own emit, written by hand.
+    /// Each emission is emitted by its own emit, written by hand in
+    /// `commander.rs` on the Commander.
     impl Emittable for Input {
         type Outcome = Output;
         fn emit(&self) -> Output {

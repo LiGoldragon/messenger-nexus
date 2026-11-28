@@ -8,12 +8,14 @@ publish = false
 
 [features]
 trace = ["organic-runtime/trace"]
-datom = ["dep:datom-codec", "dep:protos", "flow/datom", "tokio/net", "tokio/io-util", "tokio/signal", "tokio/rt-multi-thread"]
+datom = ["dep:datom-codec", "messenger-core/datom", "dep:protos", "flow/datom", "tokio/net", "tokio/io-util", "tokio/signal", "tokio/rt-multi-thread"]
 
 [dependencies]
 organic-runtime = { git = "https://github.com/LiGoldragon/organic-runtime-prototype", rev = "c5761a72975e36dcf60e5efc59b4436f373d2c3d" }
 tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros"] }
 flow.workspace = true
+messenger-core = { path = "../core" }
+communication-commander = { git = "https://github.com/LiGoldragon/messenger-nexus", rev = "557e81d6ecb7842775fa2a7dee299297bf6f89a4" }
 datom-codec = { workspace = true, optional = true }
 protos = { git = "https://github.com/LiGoldragon/protos", rev = "c93b598", optional = true }
 

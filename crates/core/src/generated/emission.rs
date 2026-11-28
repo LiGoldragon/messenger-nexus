@@ -14,11 +14,8 @@ pub enum About {
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
-pub struct PostUnreadable {}
-#[rustfmt::skip]
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct PostRoot_Data {
+    pub channel: messenger::Channel,
     pub subject: messenger::Subject,
     pub content: messenger::Content,
 }
@@ -26,6 +23,7 @@ pub struct PostRoot_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct PostInThread_Data {
+    pub channel: messenger::Channel,
     pub thread_id: messenger::ThreadId,
     pub content: messenger::Content,
 }
@@ -33,9 +31,16 @@ pub struct PostInThread_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Deliver_Data {
+    pub flow_client_path: messenger::FlowClientPath,
     pub address: flow::Address,
     pub about: About,
     pub text: messenger::Text,
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub struct PostUnreadable_Data {
+    pub channel: messenger::Channel,
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -44,7 +49,7 @@ pub enum Emission {
     PostRoot(PostRoot_Data),
     PostInThread(PostInThread_Data),
     Deliver(Deliver_Data),
-    PostUnreadable(PostUnreadable),
+    PostUnreadable(PostUnreadable_Data),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
@@ -104,6 +109,6 @@ impl Emitted for Deliver_Data {
     type Outcome = Delivery_Data;
 }
 #[rustfmt::skip]
-impl Emitted for PostUnreadable {
+impl Emitted for PostUnreadable_Data {
     type Outcome = Announcing_Data;
 }

@@ -90,7 +90,7 @@ impl Receptive for Memory {
         let _thread = heard.event_id_option.as_ref().and_then(|event_id| {
             self.threads.0.iter().find(|thread| {
                 thread.post_vector.first().map(|root| &root.state)
-                    == Some(&State::Posted(event_id.clone()))
+                    == Some(&State::Posted(Some(event_id.clone())))
             })
         });
         self.notice = Notice::Quiet;
@@ -113,7 +113,7 @@ impl Receptive for Memory {
     async fn emission_rooting(&mut self, emitter: &Emitter, rooting: Rooting_Data) {
         match rooting {
             Rooting_Data::Rooted(rooted) => {
-                self.land(rooted.post_id, State::Posted(rooted.event_id));
+                self.land(rooted.post_id, State::Posted(Some(rooted.event_id)));
             }
             Rooting_Data::Unrooted(unrooted) => {
                 self.land(unrooted.post_id, State::Refused(unrooted.matrix_failure));
@@ -125,9 +125,8 @@ impl Receptive for Memory {
 
     async fn emission_posting(&mut self, emitter: &Emitter, posting: Posting_Data) {
         match posting {
-            Posting_Data::Posted(posted) => {
-                self.land(posted.post_id, State::Posted(posted.event_id))
-            }
+            // The Commander brings no EventId for a post in a thread.
+            Posting_Data::Posted(post_id) => self.land(post_id, State::Posted(None)),
             Posting_Data::Unposted(unposted) => {
                 self.land(unposted.post_id, State::Refused(unposted.matrix_failure))
             }
@@ -229,7 +228,7 @@ impl Memory {
         let mut next: Option<(PostId, Emission)> = None;
         for thread in &self.threads.0 {
             let root_event = match thread.post_vector.first().map(|root| &root.state) {
-                Some(State::Posted(event_id)) => Some(event_id.clone()),
+                Some(State::Posted(Some(event_id))) => Some(event_id.clone()),
                 _ => None,
             };
             for (position, post) in thread.post_vector.iter().enumerate() {

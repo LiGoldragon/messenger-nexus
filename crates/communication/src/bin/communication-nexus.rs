@@ -7,6 +7,8 @@
 //! `{ { PlaceName Runtime State } { Memory ReceptorBound EmissionBound } }`.
 //! Each connection is one outside sender: it writes one line holding a
 //! `signal::Input` in datom text and reads one line holding the `Output`.
+//! The translator is started on the Place's State: the sending device's
+//! credentials and store, and the lock over them, are found there.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -99,6 +101,8 @@ async fn run(invocation: Invocation) -> Result<(), String> {
         .map_err(|refusal| format!("the seed's bound is refused: {refusal:?}"))?;
     let runtime = PathBuf::from(&place.runtime);
     std::fs::create_dir_all(&runtime).map_err(|error| format!("{}: {error}", place.runtime))?;
+    communication::Translator::start(&place.state)
+        .map_err(|unstartable| format!("the translator was not started: {unstartable:?}"))?;
     let socket = runtime.join("communication.sock");
     let _ = std::fs::remove_file(&socket);
     let listener =

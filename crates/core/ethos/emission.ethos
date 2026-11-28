@@ -1,10 +1,11 @@
 Emission
 [ flow:Address
-  messenger:[ Subject Content ThreadId Text MatrixFailure FlowFailure ] ]
-[ PostRoot.{ Subject Content }
-  PostInThread.{ ThreadId Content }
-  Deliver.{ Address About Text }
-  PostUnreadable ]
+  messenger:[ Channel Subject Content ThreadId Text FlowClientPath MatrixFailure
+              FlowFailure ] ]
+[ PostRoot.{ Channel Subject Content }
+  PostInThread.{ Channel ThreadId Content }
+  Deliver.{ FlowClientPath Address About Text }
+  PostUnreadable.{ Channel } ]
 [ Rooting.[ Rooted.ThreadId
             Unrooted.MatrixFailure ]
   Posting.[ Posted

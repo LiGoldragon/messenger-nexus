@@ -50,11 +50,7 @@ pub struct LivingUserId(pub String);
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
-pub struct CredentialPath(pub String);
-#[rustfmt::skip]
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
-pub struct CryptoStorePath(pub String);
+pub struct CommanderPath(pub String);
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
@@ -62,12 +58,19 @@ pub struct FlowClientPath(pub String);
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub struct Channel {
+    pub homeserver: Homeserver,
+    pub room_id: RoomId,
+    pub commander_path: CommanderPath,
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Configuration {
     pub homeserver_option: std::option::Option<Homeserver>,
     pub room_id_option: std::option::Option<RoomId>,
     pub living_user_id_option: std::option::Option<LivingUserId>,
-    pub credential_path_option: std::option::Option<CredentialPath>,
-    pub crypto_store_path_option: std::option::Option<CryptoStorePath>,
+    pub commander_path_option: std::option::Option<CommanderPath>,
     pub address_option: std::option::Option<flow::Address>,
     pub flow_client_path_option: std::option::Option<FlowClientPath>,
 }
