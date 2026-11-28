@@ -2,9 +2,10 @@
 //! belong to the translator; operations receive only admitted `Heard` content.
 
 use crate::{
-    Configuration, Content, Refusal, Setting, Subject, Thread,
+    Configuration, Content, Refusal, Setting, Thread,
     emission::{
-        Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data, Posting_Data, Rooting_Data,
+        About, Deliver_Data, Delivery_Data, PostInThread_Data, PostRoot_Data, Posting_Data,
+        Rooting_Data,
     },
     memory::State,
     operation::{
@@ -165,7 +166,7 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
             {
                 Some(thread) => Deliver_Data {
                     address: thread.address,
-                    subject: thread.subject,
+                    about: About::Subject(thread.subject),
                     text,
                 },
                 None => return Outcome_Hearing_Data::Refused(Refusal::UnknownThread(thread_id)),
@@ -173,13 +174,10 @@ impl<Memory: Remembering, Emission: Emitting> Hearing for Messenger<Memory, Emis
             None => {
                 let configuration = state.configuration;
                 match configuration.address_option {
-                    Some(address) => match configuration.room_id_option {
-                        Some(room_id) => Deliver_Data {
-                            address,
-                            subject: Subject(room_id.0),
-                            text,
-                        },
-                        None => return Outcome_Hearing_Data::Refused(Refusal::Unconfigured),
+                    Some(address) => Deliver_Data {
+                        address,
+                        about: About::Outside,
+                        text,
                     },
                     None => return Outcome_Hearing_Data::Refused(Refusal::Unconfigured),
                 }

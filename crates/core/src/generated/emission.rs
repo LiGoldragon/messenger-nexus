@@ -7,6 +7,13 @@
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
+pub enum About {
+    Subject(messenger::Subject),
+    Outside,
+}
+#[rustfmt::skip]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct PostRoot_Data {
     pub subject: messenger::Subject,
     pub content: messenger::Content,
@@ -23,7 +30,7 @@ pub struct PostInThread_Data {
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub struct Deliver_Data {
     pub address: flow::Address,
-    pub subject: messenger::Subject,
+    pub about: About,
     pub text: messenger::Text,
 }
 #[rustfmt::skip]
