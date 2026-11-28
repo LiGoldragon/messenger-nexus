@@ -40,7 +40,10 @@ Library
   FlowFailure.[ Exited.ExitStatus
                 Signalled
                 Unstarted.String
-                Refused.String ]
+                Refused.String
+                ; Tentative name: the client ended with status 0 and a reply
+                ; that is no Send reply, or none; it carries what came back.
+                Unrecognised.String ]
   Reason.String
   Refusal.[ UnknownThread.ThreadId
             Unconfigured

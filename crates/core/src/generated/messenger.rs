@@ -101,6 +101,7 @@ pub enum FlowFailure {
     Signalled,
     Unstarted(String),
     Refused(String),
+    Unrecognised(String),
 }
 #[rustfmt::skip]
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
