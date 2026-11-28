@@ -1,0 +1,35 @@
+#!/bin/sh
+# The fake Matrix Commander of the communication tests: one file, never
+# written while a test runs. What it does is read from the first word of the
+# post's last line; where it records its call is the test's own directory,
+# found from the store it is given, <test>/state/sending/store.
+message=
+event=
+store=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --message=*) message="${1#--message=}"; shift;;
+    --store=*) store="${1#--store=}"; shift;;
+    --event=-) event=$(cat); shift;;
+    *) shift;;
+  esac
+done
+case "$store" in
+  */state/sending/store) calls="${store%/state/sending/store}/calls";;
+  *) echo "no test store: $store" >&2; exit 2;;
+esac
+thread=
+if [ -n "$event" ]; then
+  message=$(printf '%s' "$event" | sed -n 's/.*"body":"\([^"]*\)".*/\1/p')
+  thread=$(printf '%s' "$event" | sed -n 's/.*"event_id":"\([^"]*\)".*/\1/p')
+fi
+line=$(printf '%s\n' "$message" | tail -n 1)
+printf '%s|%s\n' "$line" "$thread" >> "$calls"
+set -- $line
+case "$1" in
+  slow) sleep "$2"; printf '{"event_id": "%s"}\n' "\$fake-$$";;
+  refuse) echo Forbidden >&2; exit 1;;
+  lose) kill -9 $$;;
+  printed) printf '{"event_id": "%s"}\n' "\$fake-$$"; echo "lost the sync" >&2; exit 1;;
+  *) printf '{"event_id": "%s"}\n' "\$fake-$$";;
+esac

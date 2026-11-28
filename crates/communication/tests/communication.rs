@@ -1,11 +1,16 @@
 //! The Communication Nexus held as an organism, its translator the Commander
 //! of communication-commander, with the program it runs a fake and its state
-//! a temporary directory of each test's own: nothing is posted anywhere. The fake reads its
-//! rehearsal from the first word of the post's last line: `slow <seconds>`,
-//! `refuse`, `lose`, `printed` (an event id, then a failing exit); anything else is posted at once. It takes the post from
-//! `--message=<text>`, or from the Matrix event on its standard input with
-//! `--event=-`, and prints the post's event id as the commander's JSON
-//! output does, at the root and in a thread alike.
+//! a temporary directory of each test's own, its process's and its test's:
+//! nothing is posted anywhere. The fake is one fixed file,
+//! `tests/fixtures/matrix-commander`, never written while a test runs, so no
+//! child spawned meanwhile holds it open for writing. It reads its rehearsal
+//! from the first word of the post's last line: `slow <seconds>`, `refuse`,
+//! `lose`, `printed` (an event id, then a failing exit); anything else is
+//! posted at once. It takes the post from `--message=<text>`, or from the
+//! Matrix event on its standard input with `--event=-`, records the call in
+//! the test's directory, found from the `--store=` it is given, and prints
+//! the post's event id as the commander's JSON output does, at the root and
+//! in a thread alike.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,35 +29,14 @@ use organic_runtime::trace::{Event, Record, Step};
 use organic_runtime::{Bound, Death, Rejection, Translated, Translating};
 use tokio::time::Instant;
 
-const FAKE: &str = r##"#!/bin/sh
-message=
-event=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --message=*) message="${1#--message=}"; shift;;
-    --event=-) event=$(cat); shift;;
-    *) shift;;
-  esac
-done
-thread=
-if [ -n "$event" ]; then
-  message=$(printf '%s' "$event" | sed -n 's/.*"body":"\([^"]*\)".*/\1/p')
-  thread=$(printf '%s' "$event" | sed -n 's/.*"event_id":"\([^"]*\)".*/\1/p')
-fi
-line=$(printf '%s\n' "$message" | tail -n 1)
-printf '%s|%s\n' "$line" "$thread" >> "$(dirname "$0")/calls"
-set -- $line
-case "$1" in
-  slow) sleep "$2"; printf '{"event_id": "%s"}\n' "\$fake-$$";;
-  refuse) echo Forbidden >&2; exit 1;;
-  lose) kill -9 $$;;
-  printed) printf '{"event_id": "%s"}\n' "\$fake-$$"; echo "lost the sync" >&2; exit 1;;
-  *) printf '{"event_id": "%s"}\n' "\$fake-$$";;
-esac
-"##;
+/// The longest a test waits for the organism to move: past it the organism
+/// hangs. A test waits on what the organism did, never on the clock, so a
+/// slow or stalled machine only makes it slower.
+const HANG: Duration = Duration::from_secs(60);
 
-/// One test's fake program, its record of calls, its state, and the
-/// record of the organism's trace.
+/// One test's directory, holding its record of calls and its state, and the
+/// record of the organism's trace. The directory is removed when the test
+/// ends.
 struct Probe {
     directory: PathBuf,
     trace: Record<Organ>,
@@ -60,14 +44,11 @@ struct Probe {
 
 impl Probe {
     fn new(name: &str) -> Self {
-        let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let directory =
+            std::env::temp_dir().join(format!("communication-test-{}-{name}", std::process::id()));
+        // Only a dead process of the same id can have left it.
         let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("the test directory is made");
-        let program = directory.join("matrix-commander");
-        std::fs::write(&program, FAKE).expect("the fake is written");
-        let mut permissions = std::fs::metadata(&program).expect("written").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&program, permissions).expect("the fake is executable");
+        std::fs::create_dir(&directory).expect("the test directory is made");
         Self {
             directory,
             trace: Record::default(),
@@ -117,13 +98,17 @@ impl Probe {
         Channel {
             homeserver: Homeserver("https://matrix.example".to_owned()),
             room_id: RoomId("#room:matrix.example".to_owned()),
-            commander_path: CommanderPath(
-                self.directory
-                    .join("matrix-commander")
-                    .display()
-                    .to_string(),
-            ),
+            commander_path: Self::commander_path(),
         }
+    }
+
+    /// The fixed fake, in the crate's source: a test runs in its crate's
+    /// directory, under cargo and under the Nix check alike.
+    fn commander_path() -> CommanderPath {
+        let fake = std::env::current_dir()
+            .expect("the test runs in its crate's directory")
+            .join("tests/fixtures/matrix-commander");
+        CommanderPath(fake.display().to_string())
     }
 
     fn seed(&self) -> communication::organism::Seed {
@@ -213,21 +198,54 @@ impl Probe {
             .state
     }
 
-    /// Waits until the post is neither Waiting nor Flying.
+    /// Waits until the post is neither Waiting nor Flying. Between two
+    /// Shows it waits for the organism to take one more reception than it
+    /// had taken when it answered the last: a post not landed at a Show
+    /// lands only by a reception taken after it.
     async fn landed(
+        &self,
         handle: &communication::organism::Handle,
         thread_id: ThreadId,
         post_id: PostId,
     ) -> State {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let state = Self::state(handle, thread_id, post_id).await;
-            if !matches!(state, State::Waiting | State::Flying) {
-                return state;
+        let landing = async {
+            loop {
+                let state = Self::state(handle, thread_id, post_id).await;
+                if !matches!(state, State::Waiting | State::Flying) {
+                    return state;
+                }
+                self.trace
+                    .reached_times(
+                        Self::event(Step::Received),
+                        self.received_by_last_answer() + 1,
+                    )
+                    .await;
             }
-            assert!(Instant::now() < deadline, "post {post_id:?} never landed");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        };
+        tokio::time::timeout(HANG, landing)
+            .await
+            .unwrap_or_else(|_| panic!("post {post_id:?} never landed"))
+    }
+
+    /// The receptions the organism had taken when it last answered. The test
+    /// asks one thing at a time, so that answer is the one it last read.
+    fn received_by_last_answer(&self) -> usize {
+        let events = self.trace.events();
+        let answered = events
+            .iter()
+            .rposition(|event| *event == Self::event(Step::Answered))
+            .unwrap_or_default();
+        events[..answered]
+            .iter()
+            .filter(|event| **event == Self::event(Step::Received))
+            .count()
+    }
+
+    /// Waits until the organism has taken the step `times` times.
+    async fn reached(&self, step: Step, times: usize) {
+        tokio::time::timeout(HANG, self.trace.reached_times(Self::event(step), times))
+            .await
+            .unwrap_or_else(|_| panic!("{step:?} was not reached {times} times"));
     }
 
     /// What the translator yields of one emission, run as the carrier runs
@@ -255,6 +273,12 @@ impl Probe {
     }
 }
 
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
 /// Open answers Opened before any outcome exists.
 #[tokio::test]
 async fn open_answers_opened_before_any_outcome() {
@@ -276,7 +300,7 @@ async fn open_answers_opened_before_any_outcome() {
     );
     assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 0);
     assert!(matches!(
-        Probe::landed(&handle, ThreadId(1), PostId(1)).await,
+        probe.landed(&handle, ThreadId(1), PostId(1)).await,
         State::Posted(_)
     ));
     assert_eq!(life.stop().await, Death::Stopped);
@@ -288,7 +312,7 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
     let probe = Probe::new("rooted_sets_the_post_posted");
     let (handle, life) = probe.start();
     Probe::open(&handle, "The reset rule is published.").await;
-    let State::Posted(event_id) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
+    let State::Posted(event_id) = probe.landed(&handle, ThreadId(1), PostId(1)).await else {
         panic!("the root was not posted");
     };
     assert!(
@@ -299,7 +323,7 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
         Probe::say(&handle, ThreadId(1), "The module is landed.").await,
         Output::Said(PostId(2))
     );
-    let State::Posted(in_thread) = Probe::landed(&handle, ThreadId(1), PostId(2)).await else {
+    let State::Posted(in_thread) = probe.landed(&handle, ThreadId(1), PostId(2)).await else {
         panic!("the post in the thread was not posted");
     };
     assert!(
@@ -358,7 +382,7 @@ async fn a_say_waits_for_its_root() {
         State::Waiting
     );
     assert!(matches!(
-        Probe::landed(&handle, ThreadId(1), PostId(2)).await,
+        probe.landed(&handle, ThreadId(1), PostId(2)).await,
         State::Posted(_)
     ));
     // Rootless with its refused root.
@@ -370,7 +394,9 @@ async fn a_say_waits_for_its_root() {
         State::Waiting
     );
     assert_eq!(
-        Probe::landed(&handle, refused_root.thread_id, refused_root.post_id).await,
+        probe
+            .landed(&handle, refused_root.thread_id, refused_root.post_id)
+            .await,
         State::Refused(MatrixFailure::Other(
             "the commander exited with status 1: Forbidden".to_owned()
         ))
@@ -407,7 +433,7 @@ async fn an_unobserved_root_leaves_its_thread_rootless() {
     let lost = Probe::open(&handle, "lose").await;
     Probe::say(&handle, lost.thread_id, "before the loss").await;
     assert_eq!(
-        Probe::landed(&handle, lost.thread_id, lost.post_id).await,
+        probe.landed(&handle, lost.thread_id, lost.post_id).await,
         State::Unobserved
     );
     assert_eq!(
@@ -424,7 +450,7 @@ async fn an_unobserved_root_leaves_its_thread_rootless() {
     );
     let next = Probe::open(&handle, "another thread").await;
     assert!(matches!(
-        Probe::landed(&handle, next.thread_id, next.post_id).await,
+        probe.landed(&handle, next.thread_id, next.post_id).await,
         State::Posted(_)
     ));
     assert!(
@@ -448,7 +474,7 @@ async fn one_post_in_flight() {
         (first.thread_id, PostId(3)),
     ] {
         assert!(matches!(
-            Probe::landed(&handle, thread_id, post_id).await,
+            probe.landed(&handle, thread_id, post_id).await,
             State::Posted(_)
         ));
     }
@@ -480,11 +506,11 @@ async fn unobserved_is_not_sent_twice() {
     let lost = Probe::open(&handle, "lose").await;
     let next = Probe::open(&handle, "after the lost one").await;
     assert_eq!(
-        Probe::landed(&handle, lost.thread_id, lost.post_id).await,
+        probe.landed(&handle, lost.thread_id, lost.post_id).await,
         State::Unobserved
     );
     assert!(matches!(
-        Probe::landed(&handle, next.thread_id, next.post_id).await,
+        probe.landed(&handle, next.thread_id, next.post_id).await,
         State::Posted(_)
     ));
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -510,12 +536,15 @@ async fn a_printed_event_id_is_the_posts() {
     let probe = Probe::new("a_printed_event_id_is_the_posts");
     let (handle, life) = probe.start();
     let opened = Probe::open(&handle, "printed").await;
-    let State::Posted(root) = Probe::landed(&handle, opened.thread_id, opened.post_id).await else {
+    let State::Posted(root) = probe
+        .landed(&handle, opened.thread_id, opened.post_id)
+        .await
+    else {
         panic!("a root whose event id was printed is Posted");
     };
     assert!(root.0.starts_with("$fake-"), "the printed id: {root:?}");
     Probe::say(&handle, opened.thread_id, "printed in the thread").await;
-    let State::Posted(in_thread) = Probe::landed(&handle, opened.thread_id, PostId(2)).await else {
+    let State::Posted(in_thread) = probe.landed(&handle, opened.thread_id, PostId(2)).await else {
         panic!("a post in a thread whose event id was printed is Posted");
     };
     assert_ne!(in_thread, root);
@@ -530,7 +559,7 @@ async fn one_notice_for_what_could_not_be_read() {
     let (handle, life) = probe.start();
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
-    probe.trace.reached(Probe::event(Step::Carried)).await;
+    probe.reached(Step::Carried, 1).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(probe.calls().len(), 1, "one notice for two unread messages");
     assert_eq!(
@@ -543,10 +572,7 @@ async fn one_notice_for_what_could_not_be_read() {
         Ok(Output::HeardAccepted)
     );
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
-    probe
-        .trace
-        .reached_times(Probe::event(Step::Carried), 2)
-        .await;
+    probe.reached(Step::Carried, 2).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(probe.calls().len(), 2, "heard quiets the notice");
     assert_eq!(life.stop().await, Death::Stopped);
@@ -560,7 +586,7 @@ async fn an_emission_waits_for_the_state_lock() {
     let (handle, life) = probe.start();
     let held = StateLock::acquire(&probe.state_directory()).expect("the test holds the state lock");
     let opened = Probe::open(&handle, "while the lock is held").await;
-    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    probe.reached(Step::Carrying, 1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         Probe::state(&handle, opened.thread_id, opened.post_id).await,
@@ -572,7 +598,9 @@ async fn an_emission_waits_for_the_state_lock() {
     );
     drop(held);
     assert!(matches!(
-        Probe::landed(&handle, opened.thread_id, opened.post_id).await,
+        probe
+            .landed(&handle, opened.thread_id, opened.post_id)
+            .await,
         State::Posted(_)
     ));
     assert_eq!(probe.calls().len(), 1);
@@ -592,7 +620,9 @@ async fn two_translators_share_no_state() {
     let waiting = Probe::open(&held_handle, "while its lock is held").await;
     let going = Probe::open(&free_handle, "while the other lock is held").await;
     assert!(matches!(
-        Probe::landed(&free_handle, going.thread_id, going.post_id).await,
+        free_probe
+            .landed(&free_handle, going.thread_id, going.post_id)
+            .await,
         State::Posted(_)
     ));
     assert_eq!(
@@ -602,7 +632,9 @@ async fn two_translators_share_no_state() {
     assert!(held_probe.calls().is_empty());
     drop(held);
     assert!(matches!(
-        Probe::landed(&held_handle, waiting.thread_id, waiting.post_id).await,
+        held_probe
+            .landed(&held_handle, waiting.thread_id, waiting.post_id)
+            .await,
         State::Posted(_)
     ));
     assert_eq!(held_probe.calls().len(), 1);
@@ -649,7 +681,9 @@ async fn a_rejected_post_shows_rejected() {
     let (handle, life) = probe.start();
     let rejected = Probe::open(&handle, "never posted").await;
     assert_eq!(
-        Probe::landed(&handle, rejected.thread_id, rejected.post_id).await,
+        probe
+            .landed(&handle, rejected.thread_id, rejected.post_id)
+            .await,
         State::Rejected(Rejection::Unadmitted)
     );
     assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 1);
@@ -674,7 +708,7 @@ async fn a_rejected_post_goes_again_in_its_place() {
     let (handle, life) = probe.start();
     let first = Probe::open(&handle, "first").await;
     assert_eq!(
-        Probe::landed(&handle, first.thread_id, first.post_id).await,
+        probe.landed(&handle, first.thread_id, first.post_id).await,
         State::Rejected(Rejection::Unadmitted)
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -690,7 +724,7 @@ async fn a_rejected_post_goes_again_in_its_place() {
         "the younger post does not pass the rejected one"
     );
     assert_eq!(
-        Probe::landed(&handle, first.thread_id, first.post_id).await,
+        probe.landed(&handle, first.thread_id, first.post_id).await,
         State::Rejected(Rejection::Unadmitted)
     );
     assert_eq!(probe.trace.count(Probe::event(Step::Carrying)), 2);
@@ -706,7 +740,7 @@ async fn a_rejected_post_goes_again_in_its_place() {
         (third.thread_id, third.post_id),
     ] {
         assert!(matches!(
-            Probe::landed(&handle, thread_id, post_id).await,
+            probe.landed(&handle, thread_id, post_id).await,
             State::Posted(_)
         ));
     }
@@ -726,17 +760,17 @@ async fn an_unanswered_post_is_not_emitted_again() {
     let (handle, life) = probe.start();
     let lost = Probe::open(&handle, "lose").await;
     assert_eq!(
-        Probe::landed(&handle, lost.thread_id, lost.post_id).await,
+        probe.landed(&handle, lost.thread_id, lost.post_id).await,
         State::Unobserved
     );
     let next = Probe::open(&handle, "an event after").await;
     assert!(matches!(
-        Probe::landed(&handle, next.thread_id, next.post_id).await,
+        probe.landed(&handle, next.thread_id, next.post_id).await,
         State::Posted(_)
     ));
     Probe::say(&handle, next.thread_id, "another event after").await;
     assert!(matches!(
-        Probe::landed(&handle, next.thread_id, PostId(3)).await,
+        probe.landed(&handle, next.thread_id, PostId(3)).await,
         State::Posted(_)
     ));
     assert_eq!(
@@ -764,7 +798,7 @@ async fn a_saturated_post_goes_when_the_end_is_freed() {
     let (handle, life) = probe.start_with(seed);
     let held = StateLock::acquire(&probe.state_directory()).expect("the test holds the state lock");
     assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
-    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    probe.reached(Step::Carrying, 1).await;
     assert_eq!(
         handle
             .ask(Input::Heard(communication::signal::Heard_Data {
@@ -783,7 +817,9 @@ async fn a_saturated_post_goes_when_the_end_is_freed() {
     );
     drop(held);
     assert!(matches!(
-        Probe::landed(&handle, saturated.thread_id, saturated.post_id).await,
+        probe
+            .landed(&handle, saturated.thread_id, saturated.post_id)
+            .await,
         State::Posted(_)
     ));
     assert_eq!(probe.calls().len(), 3);
