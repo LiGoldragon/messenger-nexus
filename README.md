@@ -27,7 +27,9 @@ the Configuration: `Homeserver`, `RoomId`, `LivingUserId`, `CommanderPath`,
 A `Channel.{ Homeserver RoomId CommanderPath }` is what the room is reached
 through: the one configured part an emission to the room carries.
 `CommanderPath` (a tentative name) is the path of the Matrix Commander
-executable. Text works first; an image is refused before any call.
+executable. Open and Say post text or an image (`Image.FilePath`): an image
+is uploaded encrypted, then posted as an `m.image` event, at the root or in
+the thread. A Heard image is refused.
 
 The one-notice rule: an `Unread` (a message that could not be decrypted)
 posts one room-level notice; every further `Unread` is withheld, answered
