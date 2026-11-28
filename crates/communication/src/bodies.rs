@@ -4,6 +4,13 @@
 //! taken, and the posts wait in the memory, one in flight at a time. What
 //! returns is matched by the emission it returns with: the post is the one
 //! that emission carried, found by its PostId.
+//!
+//! The posts that may be emitted are the Waiting and the Rejected, as one
+//! set, the oldest first: a Rejected post keeps its place, and nothing
+//! younger passes it. It is emitted again at the next event, an Open, a Say
+//! or an outcome returning, and at no other time: no timer, no count, no
+//! limit. Every return that frees the end sends the next, save the
+//! rejection's own, which would send the same post again at once.
 
 use organic_runtime::{Unobserved, Unsent};
 
@@ -148,33 +155,46 @@ impl Receptive for Memory {
         self.fly_next(emitter);
     }
 
-    /// The notice's EventId comes back with it; nothing reads it yet.
+    /// The notice's EventId comes back with it; nothing reads it yet. The
+    /// end is freed, and the next post goes.
     async fn emission_announcing(
         &mut self,
-        _emitter: &Emitter,
+        emitter: &Emitter,
         _emission: Emission,
         announcing: Announcing_Data,
     ) {
         if let Announcing_Data::Unannounced(_) = announcing {
             self.notice = Notice::Quiet;
         }
+        self.fly_next(emitter);
     }
 
-    /// An emission unobserved is sent no second time. Unanswered, the post
-    /// may have been made; Rejected, it was not, and the runtime counts it
-    /// unobserved all the same. Its post is Unobserved, and a root's thread
-    /// Rootless. A notice unobserved stays Announced.
+    /// Unanswered, the post may have been made: it is Unobserved, sent no
+    /// second time, and a root's thread Rootless; the next post goes.
+    /// Rejected, it was not made: it is Rejected with the rejection it was
+    /// given, in its place, and the next event emits it again. Unsubmitted,
+    /// no translator took it: it waits again, in its place. A notice
+    /// unobserved stays Announced, and the next post goes.
     async fn emission_unobserved(
         &mut self,
         emitter: &Emitter,
         emission: Emission,
-        _unobserved: Unobserved,
+        unobserved: Unobserved,
     ) {
-        if let Some(post_id) = emission.post_id() {
-            self.land(post_id, State::Unobserved);
-            self.unroot_followers(post_id);
+        match (emission.post_id(), unobserved) {
+            (Some(post_id), Unobserved::Unanswered) => {
+                self.land(post_id, State::Unobserved);
+                self.unroot_followers(post_id);
+                self.fly_next(emitter);
+            }
+            (Some(post_id), Unobserved::Rejected(rejection)) => {
+                self.land(post_id, State::Rejected(rejection));
+            }
+            (Some(post_id), Unobserved::Unsubmitted) => {
+                self.land(post_id, State::Waiting);
+            }
+            (None, _) => self.fly_next(emitter),
         }
-        self.fly_next(emitter);
     }
 }
 
@@ -259,9 +279,11 @@ impl Memory {
         }
     }
 
-    /// Sends the oldest waiting post that can go, if none is Flying: a root,
-    /// or a post whose root is Posted. What the end does not take stays
-    /// Waiting, so nothing is lost.
+    /// Sends the oldest post that may be emitted and can go, if none is
+    /// Flying: a Waiting or a Rejected post, a root or one whose root is
+    /// Posted. What the end does not take stays as it was, Waiting or
+    /// Rejected, in its place, and goes at the next event: so nothing is
+    /// lost.
     fn fly_next(&mut self, emitter: &Emitter) {
         let Some(channel) = self.configuration.channel_option.clone() else {
             return;
@@ -281,7 +303,7 @@ impl Memory {
                 _ => None,
             };
             for (position, post) in thread.post_vector.iter().enumerate() {
-                if post.state != State::Waiting
+                if !post.state.emittable()
                     || next
                         .as_ref()
                         .is_some_and(|(older, _)| *older < post.post_id)
@@ -312,20 +334,28 @@ impl Memory {
             return;
         };
         match emitter.emission.send(emission) {
-            Ok(()) => self.land_waiting(post_id, State::Flying),
+            Ok(()) => self.fly(post_id),
             Err(Unsent::Saturated(_) | Unsent::Dead(_)) => {}
         }
     }
 
-    fn land_waiting(&mut self, post_id: PostId, state: State) {
+    /// Sets a post the end took Flying.
+    fn fly(&mut self, post_id: PostId) {
         if let Some(post) = self
             .threads
             .0
             .iter_mut()
             .flat_map(|thread| thread.post_vector.iter_mut())
-            .find(|post| post.post_id == post_id && post.state == State::Waiting)
+            .find(|post| post.post_id == post_id && post.state.emittable())
         {
-            post.state = state;
+            post.state = State::Flying;
         }
+    }
+}
+
+impl State {
+    /// Waiting and Rejected are one set: the posts that may be emitted.
+    fn emittable(&self) -> bool {
+        matches!(self, State::Waiting | State::Rejected(_))
     }
 }

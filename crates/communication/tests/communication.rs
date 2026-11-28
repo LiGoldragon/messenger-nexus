@@ -93,8 +93,19 @@ impl Probe {
         communication::organism::Handle,
         communication::organism::Life,
     ) {
+        self.start_with(self.seed())
+    }
+
+    /// The organism started on a seed of the test's making.
+    fn start_with(
+        &self,
+        seed: communication::organism::Seed,
+    ) -> (
+        communication::organism::Handle,
+        communication::organism::Life,
+    ) {
         Organism::start(
-            self.seed(),
+            seed,
             self.translators(),
             Probes {
                 trace: self.trace.trace(),
@@ -628,25 +639,154 @@ async fn an_untakeable_lock_is_rejected() {
     assert!(probe.calls().is_empty(), "no call under no lock");
 }
 
-/// In the organism, a post whose lock is not taken is Unobserved, never
-/// Refused, and its thread Rootless; nothing is sent again.
+/// In the organism, a post whose lock is not taken is Rejected with its
+/// rejection, never Refused nor Unobserved, and its thread is not Rootless:
+/// the post after it in its thread waits for it.
 #[tokio::test]
-async fn a_rejected_post_is_unobserved() {
-    let probe = Probe::new("a_rejected_post_is_unobserved");
+async fn a_rejected_post_shows_rejected() {
+    let probe = Probe::new("a_rejected_post_shows_rejected");
     std::fs::write(probe.directory.join("state"), "not a directory").expect("the state is a file");
     let (handle, life) = probe.start();
     let rejected = Probe::open(&handle, "never posted").await;
-    Probe::say(&handle, rejected.thread_id, "after the rejection").await;
     assert_eq!(
         Probe::landed(&handle, rejected.thread_id, rejected.post_id).await,
+        State::Rejected(Rejection::Unadmitted)
+    );
+    assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 1);
+    Probe::say(&handle, rejected.thread_id, "after the rejection").await;
+    assert_eq!(
+        Probe::state(&handle, rejected.thread_id, PostId(2)).await,
+        State::Waiting
+    );
+    assert!(probe.calls().is_empty(), "nothing was posted");
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// A Rejected post is emitted again at the next event, in its place: a
+/// younger post does not pass it, a lock still untakeable rejects it again,
+/// and once the lock is taken it lands Posted, the younger after it. Its
+/// own rejection does not emit it again.
+#[tokio::test]
+async fn a_rejected_post_goes_again_in_its_place() {
+    let probe = Probe::new("a_rejected_post_goes_again_in_its_place");
+    let state = probe.directory.join("state");
+    std::fs::write(&state, "not a directory").expect("the state is a file");
+    let (handle, life) = probe.start();
+    let first = Probe::open(&handle, "first").await;
+    assert_eq!(
+        Probe::landed(&handle, first.thread_id, first.post_id).await,
+        State::Rejected(Rejection::Unadmitted)
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        probe.trace.count(Probe::event(Step::Carrying)),
+        1,
+        "the rejection emits nothing of itself"
+    );
+    let second = Probe::open(&handle, "second").await;
+    assert_eq!(
+        Probe::state(&handle, second.thread_id, second.post_id).await,
+        State::Waiting,
+        "the younger post does not pass the rejected one"
+    );
+    assert_eq!(
+        Probe::landed(&handle, first.thread_id, first.post_id).await,
+        State::Rejected(Rejection::Unadmitted)
+    );
+    assert_eq!(probe.trace.count(Probe::event(Step::Carrying)), 2);
+    assert_eq!(
+        Probe::state(&handle, second.thread_id, second.post_id).await,
+        State::Waiting
+    );
+    std::fs::remove_file(&state).expect("the state is a file no more");
+    let third = Probe::open(&handle, "third").await;
+    for (thread_id, post_id) in [
+        (first.thread_id, first.post_id),
+        (second.thread_id, second.post_id),
+        (third.thread_id, third.post_id),
+    ] {
+        assert!(matches!(
+            Probe::landed(&handle, thread_id, post_id).await,
+            State::Posted(_)
+        ));
+    }
+    let lines: Vec<String> = probe
+        .calls()
+        .iter()
+        .map(|call| call.split('|').next().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(lines, ["first", "second", "third"]);
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// An Unanswered post stays Unobserved: no later event emits it again.
+#[tokio::test]
+async fn an_unanswered_post_is_not_emitted_again() {
+    let probe = Probe::new("an_unanswered_post_is_not_emitted_again");
+    let (handle, life) = probe.start();
+    let lost = Probe::open(&handle, "lose").await;
+    assert_eq!(
+        Probe::landed(&handle, lost.thread_id, lost.post_id).await,
+        State::Unobserved
+    );
+    let next = Probe::open(&handle, "an event after").await;
+    assert!(matches!(
+        Probe::landed(&handle, next.thread_id, next.post_id).await,
+        State::Posted(_)
+    ));
+    Probe::say(&handle, next.thread_id, "another event after").await;
+    assert!(matches!(
+        Probe::landed(&handle, next.thread_id, PostId(3)).await,
+        State::Posted(_)
+    ));
+    assert_eq!(
+        Probe::state(&handle, lost.thread_id, lost.post_id).await,
         State::Unobserved
     );
     assert_eq!(
-        Probe::state(&handle, rejected.thread_id, PostId(2)).await,
-        State::Rootless
+        probe
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("lose"))
+            .count(),
+        1
     );
-    assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 1);
-    assert!(probe.calls().is_empty(), "nothing was posted");
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// A post the end has no room for stays Waiting, not Flying, and goes when
+/// a notice returning frees the end, with no Open or Say after it.
+#[tokio::test]
+async fn a_saturated_post_goes_when_the_end_is_freed() {
+    let probe = Probe::new("a_saturated_post_goes_when_the_end_is_freed");
+    let mut seed = probe.seed();
+    seed.emission = Bound::new(1).expect("a bound the queue takes");
+    let (handle, life) = probe.start_with(seed);
+    let held = StateLock::acquire(&probe.state_directory()).expect("the test holds the state lock");
+    assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
+    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    assert_eq!(
+        handle
+            .ask(Input::Heard(communication::signal::Heard_Data {
+                event_id_option: None,
+                content: Probe::text("a word from him"),
+            }))
+            .await,
+        Ok(Output::HeardAccepted)
+    );
+    assert_eq!(handle.ask(Input::Unread).await, Ok(Output::UnreadAccepted));
+    let saturated = Probe::open(&handle, "behind the notices").await;
+    assert_eq!(
+        Probe::state(&handle, saturated.thread_id, saturated.post_id).await,
+        State::Waiting,
+        "a post the end did not take is not Flying"
+    );
+    drop(held);
+    assert!(matches!(
+        Probe::landed(&handle, saturated.thread_id, saturated.post_id).await,
+        State::Posted(_)
+    ));
+    assert_eq!(probe.calls().len(), 3);
     assert_eq!(life.stop().await, Death::Stopped);
 }
 

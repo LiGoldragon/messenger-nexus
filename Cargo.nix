@@ -268,7 +268,7 @@ rec {
           }
         ];
         features = {
-          "datom" = [ "dep:datom-codec" "messenger-core/datom" "dep:protos" "flow/datom" "tokio/net" "tokio/io-util" "tokio/signal" "tokio/rt-multi-thread" ];
+          "datom" = [ "dep:datom-codec" "organic-runtime/datom" "messenger-core/datom" "dep:protos" "flow/datom" "tokio/net" "tokio/io-util" "tokio/signal" "tokio/rt-multi-thread" ];
           "trace" = [ "organic-runtime/trace" ];
         };
         resolvedDefaultFeatures = [ "datom" "trace" ];
@@ -900,11 +900,17 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/LiGoldragon/organic-runtime-prototype";
-          rev = "b893b85eab5a1a1aef2570c48dfa683d6464ab6a";
-          sha256 = "18x0hxq1gypbl5h8ps16wws3qybl3s9p44r613s8nk7p3ylxqqsj";
+          rev = "2042f5223861698a4e52bcd46b057e03875643f1";
+          sha256 = "00n4vjzzdh6npb5bxmimnhd6mjnzfp2ga9aaf0njdgbwhzrwvwk5";
         };
         libName = "organic_runtime";
         dependencies = [
+          {
+            name = "datom-codec";
+            packageId = "datom-codec";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
           {
             name = "tokio";
             packageId = "tokio";
@@ -913,9 +919,10 @@ rec {
           }
         ];
         features = {
+          "datom" = [ "dep:datom-codec" ];
           "introspective" = [ "tokio/time" ];
         };
-        resolvedDefaultFeatures = [ "trace" ];
+        resolvedDefaultFeatures = [ "datom" "trace" ];
       };
       "pin-project-lite" = rec {
         crateName = "pin-project-lite";

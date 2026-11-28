@@ -5,6 +5,6 @@
   "git+https://github.com/LiGoldragon/flow?rev=5c61d66648a17a218147f3ec11dd995847c8303d#flow-ethos@0.54.0": "00c2qq5kbxn6zlbb2b4pyrp862yjsck187i707d3gizffc90zq6d",
   "git+https://github.com/LiGoldragon/messenger-nexus?rev=62f425a5a716866bd678c33e33acd95fd3ce894b#communication-commander@0.1.0": "1jgsr4wqlkmqnrj3ff7cr31fmap20jw34pp52a9rd45k9g1bs9pb",
   "git+https://github.com/LiGoldragon/messenger-nexus?rev=62f425a5a716866bd678c33e33acd95fd3ce894b#messenger-core@0.1.0": "1jgsr4wqlkmqnrj3ff7cr31fmap20jw34pp52a9rd45k9g1bs9pb",
-  "git+https://github.com/LiGoldragon/organic-runtime-prototype?rev=b893b85eab5a1a1aef2570c48dfa683d6464ab6a#organic-runtime@0.1.0": "18x0hxq1gypbl5h8ps16wws3qybl3s9p44r613s8nk7p3ylxqqsj",
+  "git+https://github.com/LiGoldragon/organic-runtime-prototype?rev=2042f5223861698a4e52bcd46b057e03875643f1#organic-runtime@0.1.0": "00n4vjzzdh6npb5bxmimnhd6mjnzfp2ga9aaf0njdgbwhzrwvwk5",
   "git+https://github.com/LiGoldragon/protos?rev=c93b598#0.33.0": "00rwpzkxqmwhmxr2dkv9ay9wfvjxbprvvv23lfxmqamm2264r2gb"
 }

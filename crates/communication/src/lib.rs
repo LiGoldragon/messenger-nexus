@@ -7,13 +7,16 @@
 //! `commander.rs`, the Commander of the crate communication-commander. The
 //! types the Commander speaks, the Channel and what it is made of, the
 //! Content and the MatrixFailure, are messenger-core's, taken here as they
-//! stand: one contract, one source.
+//! stand: one contract, one source. The Rejection a translator gives is
+//! organic-runtime's, where the `nexus` library will hold it, and its datom
+//! form is the runtime's own, under the runtime's `datom` feature.
 //!
 //! ```ethos sketch
 //! Library
 //! [ :flow:[ Address ]
 //!   :messenger:[ Subject Text FilePath Homeserver RoomId CommanderPath
-//!                Content Channel MatrixFailure ] ]
+//!                Content Channel MatrixFailure ]
+//!   :nexus:[ Rejection ] ]
 //! [ ThreadId.Integer
 //!   PostId.Integer
 //!   EventId.String
@@ -21,6 +24,7 @@
 //!           Flying
 //!           Posted.EventId
 //!           Refused.MatrixFailure
+//!           Rejected.Rejection
 //!           Unobserved
 //!           Rootless ]
 //!   Post.{ PostId Content State }
@@ -102,6 +106,7 @@ pub use flow::Address;
 pub use messenger_core::{
     Channel, CommanderPath, Content, FilePath, Homeserver, MatrixFailure, RoomId, Subject, Text,
 };
+pub use organic_runtime::Rejection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(
@@ -134,6 +139,7 @@ pub enum State {
     Flying,
     Posted(EventId),
     Refused(MatrixFailure),
+    Rejected(Rejection),
     Unobserved,
     Rootless,
 }
