@@ -12,7 +12,10 @@ datom = ["dep:datom-codec", "messenger-core/datom", "dep:protos", "flow/datom", 
 
 [dependencies]
 organic-runtime = { git = "https://github.com/LiGoldragon/organic-runtime-prototype", rev = "c5761a72975e36dcf60e5efc59b4436f373d2c3d" }
-tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros"] }
+tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros", "tracing"] }
+# Registry feature closure: the build base's set builds tokio with tracing and
+# mio with log, so Cargo.nix must resolve both.
+mio = { version = "1.2", features = ["log"] }
 flow.workspace = true
 messenger-core = { path = "../core" }
 communication-commander = { git = "https://github.com/LiGoldragon/messenger-nexus", rev = "557e81d6ecb7842775fa2a7dee299297bf6f89a4" }
