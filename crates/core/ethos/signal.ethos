@@ -4,9 +4,11 @@ Signal
 ; Tentative prototype stand-in for process-derived caller identity, ruled by Opus.
 [ Open.{ Address Subject Content }
   Say.{ ThreadId Content }
-  Heard.{ Option<ThreadId> Content } ]
+  Heard.{ Option<ThreadId> Content }
+  Unread ]
 [ Opened.ThreadId
   Said
   HeardAccepted
+  UnreadAccepted
   Refused.Refusal ]
 []
