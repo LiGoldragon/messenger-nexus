@@ -19,6 +19,61 @@
         "type": "github"
       }
     },
+    "base_2": {
+      "inputs": {
+        "fenix": "fenix_2",
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1794286093,
+        "narHash": "sha256-RLDe5rpjlg3BuN6Su/pXiHcyVLF8FQaQNWY7w5WmSvM=",
+        "owner": "LiGoldragon",
+        "repo": "build-base",
+        "rev": "f07e7bc38348a2d8cb7f3534d4d25ed84213d5a8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LiGoldragon",
+        "repo": "build-base",
+        "type": "github"
+      }
+    },
+    "datom-codec": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795741263,
+        "narHash": "sha256-rs4kdGV8SI8zEn20rRTro/XysahM0X7XTVK6dpUamzI=",
+        "owner": "LiGoldragon",
+        "repo": "datom-codec",
+        "rev": "d80f5c305712935e248f8fd7116d065787fe93df",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LiGoldragon",
+        "repo": "datom-codec",
+        "type": "github"
+      }
+    },
+    "ethos-zero": {
+      "inputs": {
+        "base": "base_2",
+        "datom-codec": "datom-codec",
+        "protos": "protos"
+      },
+      "locked": {
+        "lastModified": 1795811690,
+        "narHash": "sha256-joF0o4PYzF6y0U0a33XDc9J1xX2Who6pVO22MlLfR8w=",
+        "owner": "LiGoldragon",
+        "repo": "ethos-zero",
+        "rev": "f2811acf7be929079fb3ee7118fdbd9a257610cc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LiGoldragon",
+        "repo": "ethos-zero",
+        "type": "github"
+      }
+    },
     "fenix": {
       "inputs": {
         "nixpkgs": [
@@ -26,6 +81,29 @@
           "nixpkgs"
         ],
         "rust-analyzer-src": "rust-analyzer-src"
+      },
+      "locked": {
+        "lastModified": 1794142885,
+        "narHash": "sha256-xWFSr7q8IerDAVRk4W7/CgTmi05hMy2qjZ0z3VYpOVk=",
+        "owner": "nix-community",
+        "repo": "fenix",
+        "rev": "f7d416b5073152c7f2e4de1a28d1a4330dd30a26",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "fenix",
+        "type": "github"
+      }
+    },
+    "fenix_2": {
+      "inputs": {
+        "nixpkgs": [
+          "ethos-zero",
+          "base",
+          "nixpkgs"
+        ],
+        "rust-analyzer-src": "rust-analyzer-src_2"
       },
       "locked": {
         "lastModified": 1794142885,
@@ -56,12 +134,61 @@
         "type": "github"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1786599213,
+        "narHash": "sha256-yNJd40f11EzXBjSByCB7IPpeFFAdeoSKKM67dGkfFoU=",
+        "owner": "LiGoldragon",
+        "repo": "nixpkgs",
+        "rev": "0e251e24a4f24e036a084b6b4b2d2491af4167f4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LiGoldragon",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "protos": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795740827,
+        "narHash": "sha256-YpN5//dNDAWnECFN1/IgSUqxSeWhop/zyrRJNQYNqQI=",
+        "owner": "LiGoldragon",
+        "repo": "protos",
+        "rev": "88d3cdb6a59ac7399c81a672e2c469a85e4743cb",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LiGoldragon",
+        "repo": "protos",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "base": "base"
+        "base": "base",
+        "ethos-zero": "ethos-zero"
       }
     },
     "rust-analyzer-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794096810,
+        "narHash": "sha256-dWC+YtMX+cwH3e9ndiFB77ijTsKtO5I2OxfcvUY4j3k=",
+        "owner": "rust-lang",
+        "repo": "rust-analyzer",
+        "rev": "03ae6be57aa063bb373f69eead3b8e15168a45d2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rust-lang",
+        "ref": "nightly",
+        "repo": "rust-analyzer",
+        "type": "github"
+      }
+    },
+    "rust-analyzer-src_2": {
       "flake": false,
       "locked": {
         "lastModified": 1794096810,
