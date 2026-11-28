@@ -3,8 +3,13 @@ Memory
 [ State.{ Vector<Thread> Configuration Notice Hearing }
   Notice.[ Quiet Announced ]
   ; What the Nexus remembers of hearing, here alone: the time from which it
-  ; hears, and every event already admitted.
-  Hearing.{ Option<Since> Vector<Admitted> }
+  ; hears, every event already admitted, the events heard and not accepted
+  ; yet, the Unread events whose key may still arrive, and how far it reached.
+  Hearing.{ Option<Since>
+            Vector<Admitted>
+            Vector<Waiting>
+            Vector<Undecrypted>
+            Option<Reached> }
   ; Tentative: the unix milliseconds of the hearing device's login; nothing
   ; older is heard.
   Since.Integer
@@ -13,5 +18,18 @@ Memory
   ; marked before an event, which may itself be heard or unread.
   Admission.[ Heard Unread Gap ]
   Admitted.{ Admission EventId }
+  ; Tentative: the unix milliseconds the homeserver stamped on an event.
+  EventTime.Integer
+  ; An event heard and not accepted yet: its id and time, never its body. It
+  ; waits until the operation accepts it or refuses it for good.
+  Waiting.{ EventId EventTime }
+  ; The encrypted event as the homeserver sent it, on one line: ciphertext,
+  ; never a body.
+  Ciphertext.String
+  ; An encrypted event admitted as Unread, kept until its key arrives.
+  Undecrypted.{ EventId EventTime Ciphertext }
+  ; Tentative: the newest event time processed; a backfill after a limited
+  ; sync goes back no further.
+  Reached.Integer
   Change.[ Succeeded
            Failed.Reason ] ]

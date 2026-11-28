@@ -12,7 +12,7 @@ use communication_hearing::{
 };
 use messenger_core::{
     EventId, FlowFailure, MatrixFailure, Reason, Refusal, ThreadId,
-    memory::{Admission, Admitted, Since},
+    memory::{Admission, Admitted, EventTime, Since, Waiting},
     meta_signal_schema::Input as MetaInput,
     signal::Output,
 };
@@ -101,6 +101,10 @@ fn processor(state: &Path) -> Processor {
     Processor::new(Translator::new("@nexus:matrix.org", LIVING, LOGIN_TIME), OneShot::new(state))
 }
 
+fn waiting(state: &Path) -> Vec<Waiting> {
+    OneShot::new(state).hearing().unwrap().waiting_vector
+}
+
 fn admitted(state: &Path) -> Vec<Admitted> {
     OneShot::new(state).hearing().unwrap().admitted_vector
 }
@@ -151,32 +155,31 @@ fn an_event_refused_for_a_passing_reason_waits_and_is_heard_on_the_next_run() {
     let _one = one_stub_at_a_time();
     let scratch = Scratch::new("waits");
     let state = scratch.0.join("state");
-    let pending_path = scratch.0.join("pending");
-    let mut pending = Pending::load(&pending_path).unwrap();
+    let mut pending = Pending::recall(OneShot::new(&state)).unwrap();
     pending.push(Entry::observed(text("$a", None), None));
     pending.save().unwrap();
 
-    // Unconfigured: kept, in the file too.
+    // Unconfigured: kept, in the Memory too.
     let mut first = processor(&state);
     assert!(!first.drain(&mut pending, &mut UndecryptedSet::in_memory(), &never));
-    assert_eq!(fs::read_to_string(&pending_path).unwrap(), format!("$a {}\n", LOGIN_TIME + 1));
+    assert_eq!(waiting(&state), vec![Waiting { event_id: EventId("$a".into()), event_time: EventTime(1_001) }]);
     assert!(admitted(&state).is_empty(), "nothing is remembered admitted before it is accepted");
 
-    // The next run reads the pending file back; the event waits to be fetched.
+    // The next run recalls the pending events; the event waits to be fetched.
     let flow = stub(&scratch.0, "flow", "echo 'SendAccepted.{ m2x9 0 Queued }'");
     let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
     configure(&state, &commander, &flow);
     let mut second = processor(&state);
-    let mut restarted = Pending::load(&pending_path).unwrap();
+    let mut restarted = Pending::recall(OneShot::new(&state)).unwrap();
     assert_eq!(restarted.unobserved(), vec![EventId("$a".into())]);
     assert!(!second.drain(&mut restarted, &mut UndecryptedSet::in_memory(), &never), "an unfetched event holds the queue");
     assert_eq!(argv(&flow), "");
 
-    // Fetched again, it is heard once, and leaves the pending file.
+    // Fetched again, it is heard once, and leaves the pending events.
     restarted.push(Entry::observed(text("$a", None), None));
     assert!(second.drain(&mut restarted, &mut UndecryptedSet::in_memory(), &never));
     assert_eq!(argv(&flow).matches("Send.{").count(), 1);
-    assert_eq!(fs::read_to_string(&pending_path).unwrap(), "");
+    assert!(waiting(&state).is_empty());
     assert_eq!(admitted(&state), vec![Admitted { admission: Admission::Heard, event_id: EventId("$a".into()) }]);
 }
 
@@ -236,13 +239,12 @@ fn a_stop_leaves_every_event_pending() {
     let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$root\"}'");
     configure(&state, &commander, &flow);
     let mut processor = processor(&state);
-    let pending_path = scratch.0.join("pending");
-    let mut pending = Pending::load(&pending_path).unwrap();
+    let mut pending = Pending::recall(OneShot::new(&state)).unwrap();
     pending.push(Entry::observed(text("$a", None), None));
     pending.save().unwrap();
     assert!(!processor.drain(&mut pending, &mut UndecryptedSet::in_memory(), &|| true));
     assert_eq!(argv(&flow), "");
-    assert_eq!(Pending::load(&pending_path).unwrap().unobserved(), vec![EventId("$a".into())]);
+    assert_eq!(Pending::recall(OneShot::new(&state)).unwrap().unobserved(), vec![EventId("$a".into())]);
 }
 
 #[test]
@@ -254,13 +256,12 @@ fn an_unread_waits_for_its_key_and_is_heard_when_it_decrypts() {
     let commander = stub(&scratch.0, "commander", "echo '{\"event_id\":\"$notice\"}'");
     configure(&state, &commander, &flow);
     let mut processor = processor(&state);
-    let undecrypted_path = scratch.0.join("undecrypted");
-    let mut undecrypted = UndecryptedSet::load(&undecrypted_path).unwrap();
+    let mut undecrypted = UndecryptedSet::recall(OneShot::new(&state)).unwrap();
     let mut pending = Pending::in_memory();
     pending.push(Entry::observed(unreadable("$late"), Some("{\n \"ciphertext\": \"sealed\" }".into())));
     assert!(processor.drain(&mut pending, &mut undecrypted, &never));
     assert_eq!(argv(&commander).matches("-m").count(), 1, "the notice is posted");
-    let kept = UndecryptedSet::load(&undecrypted_path).unwrap();
+    let kept = UndecryptedSet::recall(OneShot::new(&state)).unwrap();
     assert_eq!(kept.events().len(), 1);
     assert_eq!(kept.events()[0].encrypted, r#"{"ciphertext":"sealed"}"#, "kept on one line");
 
@@ -268,7 +269,8 @@ fn an_unread_waits_for_its_key_and_is_heard_when_it_decrypts() {
     pending.push(Entry::observed(text("$late", None), None));
     assert!(processor.drain(&mut pending, &mut undecrypted, &never));
     assert_eq!(argv(&flow).matches("Send.{").count(), 1);
-    assert!(UndecryptedSet::load(&undecrypted_path).unwrap().events().is_empty());
+    assert!(UndecryptedSet::recall(OneShot::new(&state)).unwrap().events().is_empty());
+    assert!(OneShot::new(&state).hearing().unwrap().undecrypted_vector.is_empty());
 }
 
 #[test]

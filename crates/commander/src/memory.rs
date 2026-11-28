@@ -51,6 +51,9 @@ impl FileMemory {
             hearing: Hearing {
                 since_option: None,
                 admitted_vector: Vec::new(),
+                waiting_vector: Vec::new(),
+                undecrypted_vector: Vec::new(),
+                reached_option: None,
             },
         }
     }

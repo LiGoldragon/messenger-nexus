@@ -242,10 +242,16 @@ impl OneShot {
 
     /// Remembers the time from which the Nexus hears: the hearing device's login.
     pub fn begin_hearing(&self, since: Since) -> Result<(), Fault> {
+        self.remember_hearing(|hearing| hearing.since_option = Some(since))
+    }
+
+    /// Changes what is remembered of hearing, under the state lock: the
+    /// Memory is recalled, changed and replaced whole.
+    pub fn remember_hearing(&self, change: impl FnOnce(&mut Hearing)) -> Result<(), Fault> {
         let _lock = self.lock()?;
         let mut memory = self.memory();
         let mut state = memory.recall().map_err(|refusal| Fault::Memory(format!("{refusal:?}")))?;
-        state.hearing.since_option = Some(since);
+        change(&mut state.hearing);
         memory.replace(state).map_err(|refusal| Fault::Memory(format!("{refusal:?}")))
     }
 

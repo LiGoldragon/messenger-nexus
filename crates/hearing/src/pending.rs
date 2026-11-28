@@ -1,25 +1,32 @@
 //! What is heard and not accepted yet, the Unread events whose key may still
-//! arrive, and how far the hearing has reached: each kept in a file of the
-//! hearing directory, so neither a shutdown nor a refusal loses an event.
+//! arrive, and how far the hearing has reached: each remembered in the Memory
+//! of the Place (its `Hearing`), under the state lock, so neither a shutdown
+//! nor a refusal loses an event.
 //!
 //! matrix-sdk saves the sync token before a sync's events are looked at, so
-//! the homeserver never sends an event twice. An event is therefore written
-//! to [`Pending`] as soon as its sync returns, and leaves it only once the
-//! operation accepted it or refused it for good. Only ids and times are
-//! written: no message body is kept outside the encrypted store.
+//! the homeserver never sends an event twice. An event is therefore
+//! remembered in [`Pending`] as soon as its sync returns, and leaves it only
+//! once the operation accepted it or refused it for good. Only ids, times and
+//! ciphertext are remembered: no message body is kept outside the encrypted
+//! store.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
-
+use communication_commander::{Fault, OneShot};
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use messenger_core::EventId;
-
-use crate::{
-    state::HearingDirectory,
-    translation::{Observation, Observed},
+use messenger_core::{
+    EventId,
+    memory::{Ciphertext, EventTime, Reached as ReachedTime, Undecrypted as Remembered, Waiting},
 };
+
+use crate::translation::{Observation, Observed};
+
+/// An event time as the Memory holds it.
+fn event_time(timestamp: u64) -> EventTime {
+    EventTime(i64::try_from(timestamp).unwrap_or(i64::MAX))
+}
+
+fn timestamp(time: &EventTime) -> u64 {
+    u64::try_from(time.0).unwrap_or(0)
+}
 
 /// How long an event not accepted is tried again, in milliseconds: a week.
 pub const PENDING_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -58,12 +65,12 @@ impl Entry {
     }
 }
 
-/// The events not accepted yet, oldest first, with the file they are kept in,
-/// or none in a test.
-#[derive(Debug, Default)]
+/// The events not accepted yet, oldest first, with the Memory they are
+/// remembered in, or none in a test.
+#[derive(Default)]
 pub struct Pending {
     entries: Vec<Entry>,
-    path: Option<PathBuf>,
+    memory: Option<OneShot>,
 }
 
 impl Pending {
@@ -71,29 +78,22 @@ impl Pending {
         Self::default()
     }
 
-    /// Reads the file, which may not be there yet: `<event id> <unix ms>` a line.
-    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error),
-        };
-        let entries = text
-            .lines()
-            .filter_map(|line| {
-                let (event_id, timestamp) = line.split_once(' ')?;
-                Some(Entry {
-                    event_id: EventId(event_id.to_owned()),
-                    timestamp: timestamp.parse().ok()?,
-                    observed: None,
-                    encrypted: None,
-                })
+    /// Recalls the events waiting in the Memory, without what was observed.
+    pub fn recall(memory: OneShot) -> Result<Self, Fault> {
+        let entries = memory
+            .hearing()?
+            .waiting_vector
+            .into_iter()
+            .map(|waiting| Entry {
+                timestamp: timestamp(&waiting.event_time),
+                event_id: waiting.event_id,
+                observed: None,
+                encrypted: None,
             })
             .collect();
         Ok(Self {
             entries,
-            path: Some(path),
+            memory: Some(memory),
         })
     }
 
@@ -153,15 +153,18 @@ impl Pending {
         expired
     }
 
-    /// Writes the file whole, where there is one.
-    pub fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
-        let text: String = self
+    /// Remembers the events waiting, ids and times, in the Memory where there is one.
+    pub fn save(&self) -> Result<(), Fault> {
+        let Some(memory) = &self.memory else { return Ok(()) };
+        let waiting: Vec<Waiting> = self
             .entries
             .iter()
-            .map(|entry| format!("{} {}\n", entry.event_id.0, entry.timestamp))
+            .map(|entry| Waiting {
+                event_id: entry.event_id.clone(),
+                event_time: event_time(entry.timestamp),
+            })
             .collect();
-        HearingDirectory::replace_private(path, text.as_bytes())
+        memory.remember_hearing(|hearing| hearing.waiting_vector = waiting)
     }
 }
 
@@ -174,11 +177,12 @@ pub struct Undecrypted {
     pub encrypted: String,
 }
 
-/// The encrypted events admitted as Unread whose key may still arrive.
-#[derive(Debug, Default)]
+/// The encrypted events admitted as Unread whose key may still arrive, with
+/// the Memory they are remembered in, or none in a test.
+#[derive(Default)]
 pub struct UndecryptedSet {
     events: Vec<Undecrypted>,
-    path: Option<PathBuf>,
+    memory: Option<OneShot>,
 }
 
 impl UndecryptedSet {
@@ -186,28 +190,21 @@ impl UndecryptedSet {
         Self::default()
     }
 
-    /// Reads the file, which may not be there yet: `<event id> <unix ms> <json>` a line.
-    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error),
-        };
-        let events = text
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(3, ' ');
-                Some(Undecrypted {
-                    event_id: EventId(parts.next()?.to_owned()),
-                    timestamp: parts.next()?.parse().ok()?,
-                    encrypted: parts.next()?.to_owned(),
-                })
+    /// Recalls the undecrypted events the Memory holds.
+    pub fn recall(memory: OneShot) -> Result<Self, Fault> {
+        let events = memory
+            .hearing()?
+            .undecrypted_vector
+            .into_iter()
+            .map(|held| Undecrypted {
+                timestamp: timestamp(&held.event_time),
+                event_id: held.event_id,
+                encrypted: held.ciphertext.0,
             })
             .collect();
         Ok(Self {
             events,
-            path: Some(path),
+            memory: Some(memory),
         })
     }
 
@@ -243,41 +240,44 @@ impl UndecryptedSet {
         expired.into_iter().map(|held| held.event_id).collect()
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
-        let text: String = self
+    /// Remembers the undecrypted events in the Memory where there is one.
+    pub fn save(&self) -> Result<(), Fault> {
+        let Some(memory) = &self.memory else { return Ok(()) };
+        let remembered: Vec<Remembered> = self
             .events
             .iter()
-            .map(|held| format!("{} {} {}\n", held.event_id.0, held.timestamp, held.encrypted))
+            .map(|held| Remembered {
+                event_id: held.event_id.clone(),
+                event_time: event_time(held.timestamp),
+                ciphertext: Ciphertext(held.encrypted.clone()),
+            })
             .collect();
-        HearingDirectory::replace_private(path, text.as_bytes())
+        memory.remember_hearing(|hearing| hearing.undecrypted_vector = remembered)
     }
 }
 
 /// The newest event time processed: a backfill after a limited sync goes back
 /// no further than this.
-#[derive(Debug)]
 pub struct Reached {
     timestamp: u64,
-    path: Option<PathBuf>,
+    memory: Option<OneShot>,
 }
 
 impl Reached {
     pub fn in_memory(timestamp: u64) -> Self {
-        Self { timestamp, path: None }
+        Self { timestamp, memory: None }
     }
 
-    /// Reads the file, or starts at `since`, the login time, where it is not there.
-    pub fn load(path: impl AsRef<Path>, since: u64) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let timestamp = match fs::read_to_string(&path) {
-            Ok(text) => text.trim().parse().unwrap_or(since),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => since,
-            Err(error) => return Err(error),
-        };
+    /// Recalls it from the Memory, or starts at `since`, the login time,
+    /// where the Memory holds none.
+    pub fn recall(memory: OneShot, since: u64) -> Result<Self, Fault> {
+        let timestamp = memory
+            .hearing()?
+            .reached_option
+            .map_or(since, |reached| u64::try_from(reached.0).unwrap_or(since));
         Ok(Self {
             timestamp: timestamp.max(since),
-            path: Some(path),
+            memory: Some(memory),
         })
     }
 
@@ -285,14 +285,16 @@ impl Reached {
         self.timestamp
     }
 
-    /// Moves forward to `timestamp`, writing the file where it moved.
-    pub fn advance(&mut self, timestamp: u64) -> io::Result<()> {
+    /// Moves forward to `timestamp`, remembering it where it moved.
+    pub fn advance(&mut self, timestamp: u64) -> Result<(), Fault> {
         if timestamp <= self.timestamp {
             return Ok(());
         }
         self.timestamp = timestamp;
-        match &self.path {
-            Some(path) => HearingDirectory::replace_private(path, timestamp.to_string().as_bytes()),
+        match &self.memory {
+            Some(memory) => memory.remember_hearing(|hearing| {
+                hearing.reached_option = Some(ReachedTime(i64::try_from(timestamp).unwrap_or(i64::MAX)));
+            }),
             None => Ok(()),
         }
     }

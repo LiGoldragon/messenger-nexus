@@ -159,18 +159,15 @@ time limit among them) is `Signalled`, one that did not start is
 
 ### Departures
 
-This prototype departs from the Nexus design in two ways:
+This prototype departs from the Nexus design in two ways, both tentative:
 
 - The operation core and its translator run in one process: the one-shot
   command, and the hearing listener calling it in-process, build the core's
   `Messenger` over the file Memory and the Commander. The design has the
   translator a program beside the core. Ruling (c) accepts this for the
   prototype only.
-- The hearing listener keeps three files of its own under `<state>/hearing`:
-  the events pending, the undecrypted events and how far it reached (see
-  below). By ruling (b) they are what the Nexus remembers of hearing and
-  belong in the Memory, beside `since` and the events admitted, which are
-  there already; they are files until that move is made.
+- The hearing translator writes its part of the Memory, `Hearing`, itself,
+  beside the core's operations, in the one process of ruling (c).
 
 ## Rulings
 
@@ -239,17 +236,19 @@ are under `<state>/hearing`, the directory mode 700 and each file 600:
 <state>/hearing/session.json   the homeserver, the passphrase entry's name and the session
 <state>/hearing/store          the sqlite store, encrypted by the passphrase
 <state>/hearing/sso-url        the SSO URL, while a login waits for its redirect
-<state>/hearing/pending        the events heard and not yet accepted: id and time only
-<state>/hearing/undecrypted    the encrypted events admitted as Unread, ciphertext only,
-                               kept until their key arrives
-<state>/hearing/reached        the newest event time processed, where a backfill stops
 ```
 
-The session and the store are the Matrix client's. The login's time and the
-events admitted are remembered in the Memory
-(`Hearing.{ Option<Since> Vector<Admitted> }`, an admission `Heard`, `Unread`
-or `Gap`); `pending`, `undecrypted` and `reached` are still files (see the
-departures above).
+The session and the store are the Matrix client's. What the Nexus remembers
+of hearing is in the Memory alone, under the state lock:
+
+```text
+Hearing.{ Option<Since>            the unix milliseconds of the login
+          Vector<Admitted>         each event admitted, as Heard, Unread or Gap
+          Vector<Waiting>          the events heard and not yet accepted: id and time only
+          Vector<Undecrypted>      the encrypted events admitted as Unread, ciphertext
+                                   only, kept until their key arrives
+          Option<Reached> }        the newest event time processed, where a backfill stops
+```
 
 `Login` is the legacy SSO login. It opens no browser: it writes the SSO URL to
 `<state>/hearing/sso-url` and waits for the redirect on the sdk's local
@@ -268,20 +267,18 @@ the configured `LivingUserId`, with the thread root from an `m.thread`
 relation, and each event from the living the device cannot decrypt as
 `Unread` with the event id; every other sender is skipped. An encrypted
 reaction or edit it cannot decrypt is skipped too: its relation is in the
-clear. Each event is written to `pending` as soon as its sync returns, then
+clear. Each event is remembered as `Waiting` as soon as its sync returns, then
 run through the core operation in this process by the commander crate's
 `OneShot::admit`, under the state lock, oldest first: whether the Memory has
 admitted the event already is asked, the input run, and the admission
-remembered, under the one lock of that call. It leaves `pending` once the
+remembered, under the one lock of that call. It stops waiting once the
 operation accepted it or refused it for good; any other refusal keeps it, and
 it is tried again. A limited sync is read back from the homeserver's history,
-down to an event already admitted, pending or older than `reached`; where it
+down to an event already admitted, waiting or older than `Reached`; where it
 reaches none, a `Gap` is admitted, an Unread before the oldest event read. An
 Unread is tried again with the keys held later, and heard once it decrypts.
 SIGINT and SIGTERM are answered at the boundary of a sync and of an event.
 `ListenOnce` is one sync, then exit, ending 1 where events are left waiting.
-Tentative: the hearing translator writes its part of the Memory itself,
-beside the core's operations, in the one process of ruling (c).
 
 Nothing older than the login is heard (a new device's first sync carries the
 room's history); edits and images are skipped for now. It logs event ids and

@@ -1,12 +1,18 @@
-//! The pending file, the undecrypted set and the reached time, across runs: no network.
+//! The pending events, the undecrypted set and the reached time, remembered in
+//! the Memory across runs: no network.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, path::PathBuf};
+
+use communication_commander::OneShot;
 
 use communication_hearing::{
     pending::{Entry, Pending, Reached, UndecryptedSet},
     translation::{Observation, Observed},
 };
-use messenger_core::EventId;
+use messenger_core::{
+    EventId,
+    memory::{EventTime, Waiting},
+};
 
 struct Scratch(PathBuf);
 
@@ -34,20 +40,25 @@ fn observed(event_id: &str, timestamp: u64) -> Observed {
 }
 
 #[test]
-fn the_pending_file_keeps_ids_and_times_in_order_and_no_body() {
+fn the_pending_events_keep_ids_and_times_in_order_and_no_body() {
     let scratch = Scratch::new("order");
-    let path = scratch.0.join("pending");
-    let mut pending = Pending::load(&path).unwrap();
+    let state = scratch.0.join("state");
+    let mut pending = Pending::recall(OneShot::new(&state)).unwrap();
     pending.push(Entry::observed(observed("$b", 20), None));
     pending.push(Entry::observed(observed("$a", 10), None));
     pending.push(Entry::observed(observed("$b", 20), None));
     pending.save().unwrap();
-    let text = fs::read_to_string(&path).unwrap();
-    assert_eq!(text, "$a 10\n$b 20\n");
-    assert!(!text.contains("body"));
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        OneShot::new(&state).hearing().unwrap().waiting_vector,
+        vec![
+            Waiting { event_id: EventId("$a".into()), event_time: EventTime(10) },
+            Waiting { event_id: EventId("$b".into()), event_time: EventTime(20) },
+        ]
+    );
+    let memory = fs::read(OneShot::new(&state).state().memory_path()).unwrap();
+    assert!(!memory.windows(4).any(|window| window == b"body"), "no body is remembered");
 
-    let mut again = Pending::load(&path).unwrap();
+    let mut again = Pending::recall(OneShot::new(&state)).unwrap();
     assert_eq!(again.unobserved(), vec![EventId("$a".into()), EventId("$b".into())]);
     again.push(Entry::observed(observed("$a", 10), None));
     assert_eq!(again.unobserved(), vec![EventId("$b".into())], "a fetch fills the entry it was for");
@@ -72,12 +83,12 @@ fn what_waits_too_long_is_let_go() {
 #[test]
 fn the_undecrypted_set_survives_a_restart() {
     let scratch = Scratch::new("undecrypted");
-    let path = scratch.0.join("undecrypted");
-    let mut set = UndecryptedSet::load(&path).unwrap();
+    let state = scratch.0.join("state");
+    let mut set = UndecryptedSet::recall(OneShot::new(&state)).unwrap();
     set.insert(EventId("$u".into()), 42, "{\"content\": {\"ciphertext\": \"a b\"}}");
     set.insert(EventId("$u".into()), 42, "{}");
     set.save().unwrap();
-    let again = UndecryptedSet::load(&path).unwrap();
+    let again = UndecryptedSet::recall(OneShot::new(&state)).unwrap();
     assert_eq!(again.events().len(), 1);
     assert_eq!(again.events()[0].timestamp, 42);
     assert_eq!(again.events()[0].encrypted, r#"{"content":{"ciphertext":"a b"}}"#);
@@ -86,11 +97,12 @@ fn the_undecrypted_set_survives_a_restart() {
 #[test]
 fn the_reached_time_only_moves_forward_and_starts_at_the_login() {
     let scratch = Scratch::new("reached");
-    let path = scratch.0.join("reached");
-    let mut reached = Reached::load(&path, 100).unwrap();
+    let state = scratch.0.join("state");
+    let mut reached = Reached::recall(OneShot::new(&state), 100).unwrap();
     assert_eq!(reached.timestamp(), 100);
     reached.advance(50).unwrap();
     assert_eq!(reached.timestamp(), 100);
     reached.advance(500).unwrap();
-    assert_eq!(Reached::load(&path, 100).unwrap().timestamp(), 500);
+    assert_eq!(Reached::recall(OneShot::new(&state), 100).unwrap().timestamp(), 500);
+    assert_eq!(Reached::recall(OneShot::new(&state), 900).unwrap().timestamp(), 900, "never before the login");
 }

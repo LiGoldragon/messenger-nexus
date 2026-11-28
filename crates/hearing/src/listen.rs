@@ -2,8 +2,8 @@
 //! `communication-hearing 'ListenOn.{ <Place> «<room alias>» }'`.
 //!
 //! Each sync is one `sync_once`. What its timeline brings for the room is
-//! written to the pending file as soon as it returns, and only then run
-//! through the core operation, oldest first. An event leaves the pending file
+//! remembered as pending in the Memory as soon as it returns, and only then run
+//! through the core operation, oldest first. An event leaves the pending events
 //! once the operation accepted it, or refused it for a reason trying again
 //! cannot change; any other refusal or fault keeps it, and it and everything
 //! after it are tried again after the next sync, or on the next run.
@@ -11,7 +11,7 @@
 //! The sync token is saved by matrix-sdk before a sync returns, so nothing is
 //! ever sent twice: an event not written down is gone. Hence SIGINT and SIGTERM
 //! are answered at the boundary of a sync and of an event, never in the middle
-//! of either, and what waits is in the pending file when the run ends.
+//! of either, and what waits is in the Memory when the run ends.
 
 use std::{
     path::Path,
@@ -237,7 +237,7 @@ impl Processor {
 
     /// Runs the pending events, oldest first, until one is kept to try again,
     /// one waits to be fetched, or `stopping` says so: the order the living
-    /// spoke in is the order heard. Each settled event leaves the pending file
+    /// spoke in is the order heard. Each settled event leaves the pending events
     /// at once; an accepted Unread joins the undecrypted set, and any other
     /// settled event leaves it. Answers whether the queue was emptied.
     pub fn drain(&mut self, pending: &mut Pending, undecrypted: &mut UndecryptedSet, stopping: &dyn Fn() -> bool) -> bool {
@@ -261,7 +261,7 @@ impl Processor {
                 }
             }
             if let Err(error) = pending.save().and_then(|()| undecrypted.save()) {
-                log(format!("{}: the pending file was not written: {error}", observed.event_id.0));
+                log(format!("{}: the pending events were not remembered: {error}", observed.event_id.0));
             }
         }
     }
@@ -340,7 +340,7 @@ impl Hearing<'_> {
 
     fn save(&self) {
         if let Err(error) = self.pending.save().and_then(|()| self.undecrypted.save()) {
-            log(format!("the pending file was not written: {error}"));
+            log(format!("the pending events were not remembered: {error}"));
         }
     }
 
@@ -360,7 +360,7 @@ impl Hearing<'_> {
         if let Some(newest) = newest
             && let Err(error) = self.reached.advance(newest)
         {
-            log(format!("the reached file was not written: {error}"));
+            log(format!("the reached time was not remembered: {error}"));
         }
     }
 
@@ -569,11 +569,12 @@ pub async fn listen(state: &Path, alias: &str, listening: Listening) -> Result<(
         client: &client,
         room_id: room_id.clone(),
         processor: Processor::new(Translator::new(own_user, living_user, since), one_shot),
-        pending: Pending::load(directory.pending_path()).map_err(|error| Stop::failed(format!("reading the pending file: {error}")))?,
-        undecrypted: UndecryptedSet::load(directory.undecrypted_path())
-            .map_err(|error| Stop::failed(format!("reading the undecrypted file: {error}")))?,
-        reached: Reached::load(directory.reached_path(), since)
-            .map_err(|error| Stop::failed(format!("reading the reached file: {error}")))?,
+        pending: Pending::recall(OneShot::new(state))
+            .map_err(|fault| Stop::failed(format!("recalling the pending events: {fault}")))?,
+        undecrypted: UndecryptedSet::recall(OneShot::new(state))
+            .map_err(|fault| Stop::failed(format!("recalling the undecrypted events: {fault}")))?,
+        reached: Reached::recall(OneShot::new(state), since)
+            .map_err(|fault| Stop::failed(format!("recalling the reached time: {fault}")))?,
         held_until: None,
     };
     hearing.retry().await;
