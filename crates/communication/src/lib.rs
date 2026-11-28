@@ -20,7 +20,7 @@
 //!   EventId.String
 //!   State.[ Waiting
 //!           Flying
-//!           Posted.Option<EventId>
+//!           Posted.EventId
 //!           Refused.MatrixFailure
 //!           Unobserved
 //!           Rootless ]
@@ -63,7 +63,7 @@
 //!   PostUnreadable.Channel ]
 //! [ Rooting.[ Rooted.{ PostId EventId }
 //!             Unrooted.{ PostId MatrixFailure } ]
-//!   Posting.[ Posted.PostId
+//!   Posting.[ Posted.{ PostId EventId }
 //!             Unposted.{ PostId MatrixFailure } ]
 //!   Announcing.[ Announced
 //!                Unannounced.MatrixFailure ] ]
@@ -128,7 +128,7 @@ pub struct EventId(pub String);
 pub enum State {
     Waiting,
     Flying,
-    Posted(Option<EventId>),
+    Posted(EventId),
     Refused(MatrixFailure),
     Unobserved,
     Rootless,
@@ -321,8 +321,14 @@ pub mod emission {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Posted_Data {
+        pub post_id: PostId,
+        pub event_id: EventId,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Posting_Data {
-        Posted(PostId),
+        Posted(Posted_Data),
         Unposted(Unposted_Data),
     }
 

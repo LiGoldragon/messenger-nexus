@@ -60,7 +60,7 @@ dependencies = [
 [[package]]
 name = "communication-commander"
 version = "0.1.0"
-source = "git+https://github.com/LiGoldragon/messenger-nexus?rev=557e81d6ecb7842775fa2a7dee299297bf6f89a4#557e81d6ecb7842775fa2a7dee299297bf6f89a4"
+source = "git+https://github.com/LiGoldragon/messenger-nexus?rev=62f425a5a716866bd678c33e33acd95fd3ce894b#62f425a5a716866bd678c33e33acd95fd3ce894b"
 dependencies = [
  "datom-codec",
  "flow-ethos",
@@ -209,6 +209,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "messenger-core"
 version = "0.1.0"
+source = "git+https://github.com/LiGoldragon/messenger-nexus?rev=62f425a5a716866bd678c33e33acd95fd3ce894b#62f425a5a716866bd678c33e33acd95fd3ce894b"
 dependencies = [
  "datom-codec",
  "flow-ethos",

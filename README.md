@@ -7,13 +7,12 @@ messages; a server-held sync connection supplies events.
 
 ## Contract checkpoint
 
-The six schemas under `crates/core/ethos/` describe Library, ordinary and
-meta Signal, Operation, Memory, and Emission. They build on the design at
-`/home/li/primary/flows/1e2133/proposals/messenger-nexus-2.md`.
-All six pass `Check` and `Generate` with published Ethos Zero 30.1.0.
-Generated Rust is committed under `crates/core/src/generated/`.
-Generation alone does not prove Rust compilation. `operations.rs` declares
-the runtime capability contracts before their implementations.
+The contract, `messenger-core`, and the Commander that runs Matrix
+Commander, `communication-commander`, live on branch `research/d69736`, where
+the six schemas and their generated Rust are kept and checked. This branch
+holds one member, `crates/communication`, the Communication Nexus held as an
+organism, and takes both crates by git at one revision, so the contract has
+one source in the graph.
 
 Psyche core Opus filled the research contract in request `zs5u`: Open takes
 an explicit opener Address as a tentative prototype stand-in. The
@@ -32,12 +31,6 @@ The intended transport is matrix-sdk 0.19.1 with E2EE and a persistent
 SQLite crypto store. Its published crate declares Rust 1.96 as its minimum.
 The prototype uses throwaway accounts and an isolated room. No living
 account, room, credentials, or device verification is used.
-
-The first Cargo member is `messenger-core`, a transport-independent library
-with generated vocabulary, trait-first contracts, and hand-written operation
-bodies. The operation bodies have been parsed/formatted but not compiled. A lock,
-Cargo.nix, build-base feature/version registration, Rust compilation,
-runtime adapters, clients and tests remain to be completed.
 
 An isolated, ready-built Synapse 1.164.2 fixture was set up in private
 scratch space: two throwaway users joined one encrypted room, encryption

@@ -38,7 +38,19 @@ rec {
   # "public" attributes that we attempt to keep stable with new versions of crate2nix.
   #
 
+  rootCrate = rec {
+    packageId = "communication";
 
+    # Use this attribute to refer to the derivation building your root crate package.
+    # You can override the features with rootCrate.build.override { features = [ "default" "feature1" ... ]; }.
+    build = internal.buildRustCrateWithFeatures {
+      inherit packageId;
+    };
+
+    # Debug support which might change between releases.
+    # File a bug if you depend on any for non-debug work!
+    debug = internal.debugCrate { inherit packageId; };
+  };
   # Refer your crate build derivation by name here.
   # You can override the features with
   # workspaceMembers."${crateName}".build.override { features = [ "default" "feature1" ... ]; }.
@@ -47,16 +59,6 @@ rec {
       packageId = "communication";
       build = internal.buildRustCrateWithFeatures {
         packageId = "communication";
-      };
-
-      # Debug support which might change between releases.
-      # File a bug if you depend on any for non-debug work!
-      debug = internal.debugCrate { inherit packageId; };
-    };
-    "messenger-core" = rec {
-      packageId = "messenger-core";
-      build = internal.buildRustCrateWithFeatures {
-        packageId = "messenger-core";
       };
 
       # Debug support which might change between releases.
@@ -279,8 +281,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/LiGoldragon/messenger-nexus";
-          rev = "557e81d6ecb7842775fa2a7dee299297bf6f89a4";
-          sha256 = "0z1dgr3c9x6xwpr0gdwwg3bdmwkifqhcwk6al3dah4cpg1bwc7k7";
+          rev = "62f425a5a716866bd678c33e33acd95fd3ce894b";
+          sha256 = "1jgsr4wqlkmqnrj3ff7cr31fmap20jw34pp52a9rd45k9g1bs9pb";
         };
         libName = "communication_commander";
         dependencies = [
@@ -754,7 +756,12 @@ rec {
         crateName = "messenger-core";
         version = "0.1.0";
         edition = "2024";
-        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/core; };
+        workspace_member = null;
+        src = pkgs.fetchgit {
+          url = "https://github.com/LiGoldragon/messenger-nexus";
+          rev = "62f425a5a716866bd678c33e33acd95fd3ce894b";
+          sha256 = "1jgsr4wqlkmqnrj3ff7cr31fmap20jw34pp52a9rd45k9g1bs9pb";
+        };
         libName = "messenger_core";
         dependencies = [
           {

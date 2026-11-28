@@ -2,8 +2,10 @@
 //! of communication-commander, with the program it runs a fake and its state
 //! a temporary directory of each test's own: nothing is posted anywhere. The fake reads its
 //! rehearsal from the first word of the post's last line: `slow <seconds>`,
-//! `refuse`, `lose`; anything else is posted at once. It takes the post from
-//! `-m`, or from the Matrix event on its standard input with `-e -`.
+//! `refuse`, `lose`, `printed` (an event id, then a failing exit); anything else is posted at once. It takes the post from
+//! `--message=<text>`, or from the Matrix event on its standard input with
+//! `--event=-`, and prints the post's event id as the commander's JSON
+//! output does, at the root and in a thread alike.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,8 +26,8 @@ message=
 event=
 while [ $# -gt 0 ]; do
   case "$1" in
-    -m) message="$2"; shift 2;;
-    -e) event=$(cat); shift 2;;
+    --message=*) message="${1#--message=}"; shift;;
+    --event=-) event=$(cat); shift;;
     *) shift;;
   esac
 done
@@ -41,6 +43,7 @@ case "$1" in
   slow) sleep "$2"; printf '{"event_id": "%s"}\n' "\$fake-$$";;
   refuse) echo Forbidden >&2; exit 1;;
   lose) kill -9 $$;;
+  printed) printf '{"event_id": "%s"}\n' "\$fake-$$"; echo "lost the sync" >&2; exit 1;;
   *) printf '{"event_id": "%s"}\n' "\$fake-$$";;
 esac
 "##;
@@ -249,7 +252,7 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
     let probe = Probe::new("rooted_sets_the_post_posted");
     let (handle, life) = probe.start();
     Probe::open(&handle, "The reset rule is published.").await;
-    let State::Posted(Some(event_id)) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
+    let State::Posted(event_id) = Probe::landed(&handle, ThreadId(1), PostId(1)).await else {
         panic!("the root was not posted");
     };
     assert!(
@@ -260,10 +263,12 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
         Probe::say(&handle, ThreadId(1), "The module is landed.").await,
         Output::Said(PostId(2))
     );
-    assert_eq!(
-        Probe::landed(&handle, ThreadId(1), PostId(2)).await,
-        State::Posted(None),
-        "a post in a thread is Posted with no EventId: the Commander brings none"
+    let State::Posted(in_thread) = Probe::landed(&handle, ThreadId(1), PostId(2)).await else {
+        panic!("the post in the thread was not posted");
+    };
+    assert!(
+        in_thread.0.starts_with("$fake-") && in_thread != event_id,
+        "a post in a thread is Posted with its own EventId: {in_thread:?}"
     );
     assert_eq!(
         Probe::show(&handle, ThreadId(1)).await,
@@ -275,12 +280,12 @@ async fn rooted_sets_the_post_posted_and_show_answers_the_thread() {
                 Post {
                     post_id: PostId(1),
                     content: Probe::text("The reset rule is published."),
-                    state: State::Posted(Some(event_id.clone())),
+                    state: State::Posted(event_id.clone()),
                 },
                 Post {
                     post_id: PostId(2),
                     content: Probe::text("The module is landed."),
-                    state: State::Posted(None),
+                    state: State::Posted(in_thread.clone()),
                 },
             ],
         }
@@ -462,6 +467,26 @@ async fn unobserved_is_not_sent_twice() {
     assert_eq!(life.stop().await, Death::Stopped);
 }
 
+/// A printed event id is the post's, however the call then ended: the post
+/// is Posted with it, and its thread goes on.
+#[tokio::test]
+async fn a_printed_event_id_is_the_posts() {
+    let probe = Probe::new("a_printed_event_id_is_the_posts");
+    let (handle, life) = probe.start();
+    let opened = Probe::open(&handle, "printed").await;
+    let State::Posted(root) = Probe::landed(&handle, opened.thread_id, opened.post_id).await else {
+        panic!("a root whose event id was printed is Posted");
+    };
+    assert!(root.0.starts_with("$fake-"), "the printed id: {root:?}");
+    Probe::say(&handle, opened.thread_id, "printed in the thread").await;
+    let State::Posted(in_thread) = Probe::landed(&handle, opened.thread_id, PostId(2)).await else {
+        panic!("a post in a thread whose event id was printed is Posted");
+    };
+    assert_ne!(in_thread, root);
+    assert_eq!(probe.calls().len(), 2);
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
 /// Unread sends one notice while Quiet; Heard quiets it again.
 #[tokio::test]
 async fn one_notice_for_what_could_not_be_read() {
@@ -512,7 +537,7 @@ async fn an_emission_waits_for_the_state_lock() {
     drop(held);
     assert!(matches!(
         Probe::landed(&handle, opened.thread_id, opened.post_id).await,
-        State::Posted(Some(_))
+        State::Posted(_)
     ));
     assert_eq!(probe.calls().len(), 1);
     assert_eq!(life.stop().await, Death::Stopped);
@@ -532,7 +557,7 @@ async fn two_translators_share_no_state() {
     let going = Probe::open(&free_handle, "while the other lock is held").await;
     assert!(matches!(
         Probe::landed(&free_handle, going.thread_id, going.post_id).await,
-        State::Posted(Some(_))
+        State::Posted(_)
     ));
     assert_eq!(
         Probe::state(&held_handle, waiting.thread_id, waiting.post_id).await,
@@ -542,7 +567,7 @@ async fn two_translators_share_no_state() {
     drop(held);
     assert!(matches!(
         Probe::landed(&held_handle, waiting.thread_id, waiting.post_id).await,
-        State::Posted(Some(_))
+        State::Posted(_)
     ));
     assert_eq!(held_probe.calls().len(), 1);
     assert_eq!(free_probe.calls().len(), 1);

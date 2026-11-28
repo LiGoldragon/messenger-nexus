@@ -17,8 +17,10 @@ tokio = { version = "1.53", default-features = false, features = ["sync", "rt", 
 # mio with log, so Cargo.nix must resolve both.
 mio = { version = "1.2", features = ["log"] }
 flow.workspace = true
-messenger-core = { path = "../core" }
-communication-commander = { git = "https://github.com/LiGoldragon/messenger-nexus", rev = "557e81d6ecb7842775fa2a7dee299297bf6f89a4" }
+# The contract and the Commander are taken by git from research/d69736, both at
+# one revision, so messenger-core has one source in the graph.
+messenger-core = { git = "https://github.com/LiGoldragon/messenger-nexus", rev = "62f425a5a716866bd678c33e33acd95fd3ce894b" }
+communication-commander = { git = "https://github.com/LiGoldragon/messenger-nexus", rev = "62f425a5a716866bd678c33e33acd95fd3ce894b" }
 datom-codec = { workspace = true, optional = true }
 protos = { git = "https://github.com/LiGoldragon/protos", rev = "c93b598", optional = true }
 
