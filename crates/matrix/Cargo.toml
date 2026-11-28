@@ -1,0 +1,37 @@
+[package]
+name = "messenger-matrix"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/LiGoldragon/messenger-nexus"
+publish = false
+
+# The Matrix runtime adapters of the Messenger Nexus: its own workspace, lock
+# and Cargo.nix, so matrix-sdk and everything it brings stay out of the core
+# and the adapters can later move as one piece.
+[workspace]
+
+[lib]
+name = "messenger_matrix"
+path = "src/lib.rs"
+
+[[bin]]
+name = "messenger-matrix"
+path = "src/main.rs"
+
+[dependencies]
+messenger-core = { path = "../core", features = ["datom"] }
+rkyv = { version = "0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "pointer_width_32", "unaligned"] }
+# The same pins the core's workspace holds; the datom feature prints an Address.
+flow = { package = "flow-ethos", git = "https://github.com/LiGoldragon/flow", rev = "5c61d66648a17a218147f3ec11dd995847c8303d", default-features = false, features = ["datom"] }
+datom-codec = { git = "https://github.com/LiGoldragon/datom-codec", rev = "09a0526", default-features = false }
+protos = { git = "https://github.com/LiGoldragon/protos", rev = "c93b598" }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "rustls-aws-lc-rs"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused = { level = "warn", priority = -1 }

@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/core"]
+# The Matrix adapters are a workspace of their own: matrix-sdk stays out of the core.
+exclude = ["crates/matrix"]
 resolver = "3"
 
 [workspace.package]
