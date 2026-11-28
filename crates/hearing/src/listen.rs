@@ -481,9 +481,10 @@ pub async fn listen(state: &Path, alias: &str, once: bool) -> Result<(), Stop> {
         .room_id;
     if let Some(configured) = &configuration.room_id_option
         && configured.0 != room_id.as_str()
+        && configured.0 != alias.as_str()
     {
         return Err(Stop::Usage(format!(
-            "the alias names {room_id}, and the configured RoomId is {}: they must agree",
+            "the alias {alias} names {room_id}, and the configured RoomId is {}, neither: they must agree",
             configured.0
         )));
     }
