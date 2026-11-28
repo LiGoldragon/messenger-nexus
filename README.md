@@ -37,7 +37,9 @@ the thread. A Heard image is refused.
 A call that ended before its outcome was seen, and may have posted, fails
 `Unobserved`: the commander was killed by a signal, its end could not be
 awaited, or it ended with status 0 and printed no event id. The one-shot
-answers it typed, `Refused.MatrixFailure.Unobserved`.
+answers it typed, `Refused.MatrixFailure.Unobserved`. Matrix Commander prints
+an event id only once its post is made, so a printed event id is the post's
+however the call then ended: posted, with that id.
 
 The one-notice rule: an `Unread` (a message that could not be decrypted)
 posts one room-level notice; every further `Unread` is withheld, answered
