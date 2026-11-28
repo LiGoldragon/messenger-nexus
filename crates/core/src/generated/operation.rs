@@ -48,7 +48,7 @@ pub enum Outcome_Opening_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Outcome_Saying_Data {
-    Said,
+    Said(messenger::EventId),
     Refused(messenger::Refusal),
 }
 #[rustfmt::skip]
@@ -62,7 +62,7 @@ pub enum Outcome_Hearing_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Unreadable_Data {
-    Announced,
+    Announced(messenger::EventId),
     Withheld,
     Refused(messenger::Refusal),
 }

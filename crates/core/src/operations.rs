@@ -160,7 +160,7 @@ impl<Memory: Remembering, Emission: Emitting> Saying for Messenger<Memory, Emiss
             })
             .await
         {
-            Posting_Data::Posted => Outcome_Saying_Data::Said,
+            Posting_Data::Posted(event_id) => Outcome_Saying_Data::Said(event_id),
             Posting_Data::Unposted(failure) => {
                 Outcome_Saying_Data::Refused(Refusal::MatrixFailure(failure))
             }
@@ -244,10 +244,10 @@ impl<Memory: Remembering, Emission: Emitting> Unreading for Messenger<Memory, Em
             .post_unreadable(PostUnreadable_Data { channel })
             .await
         {
-            Announcing_Data::Posted => {
+            Announcing_Data::Posted(notice) => {
                 state.notice = Notice::Announced;
                 match self.memory.replace(state) {
-                    Ok(()) => Unreadable_Data::Announced,
+                    Ok(()) => Unreadable_Data::Announced(notice),
                     Err(refusal) => Unreadable_Data::Refused(refusal),
                 }
             }

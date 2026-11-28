@@ -40,7 +40,7 @@ pub enum Input {
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Output {
     Opened(messenger::ThreadId),
-    Said,
+    Said(messenger::EventId),
     HeardAccepted,
     UnreadAccepted,
     Refused(messenger::Refusal),
@@ -49,7 +49,7 @@ pub enum Output {
 #[allow(clippy::result_large_err, clippy::ptr_arg, clippy::borrowed_box)]
 pub trait Answering {
     fn open(&self, open: &Open_Data) -> std::result::Result<messenger::ThreadId, Output>;
-    fn say(&self, say: &Say_Data) -> std::result::Result<(), Output>;
+    fn say(&self, say: &Say_Data) -> std::result::Result<messenger::EventId, Output>;
     fn heard(&self, heard: &Heard_Data) -> std::result::Result<(), Output>;
     fn unread(&self, event_id: &messenger::EventId) -> std::result::Result<(), Output>;
 }
@@ -67,7 +67,7 @@ impl Answerable for Input {
                 nexus.open(carried).map_or_else(|refusal| refusal, Output::Opened)
             }
             Input::Say(carried) => {
-                nexus.say(carried).map_or_else(|refusal| refusal, |()| Output::Said)
+                nexus.say(carried).map_or_else(|refusal| refusal, Output::Said)
             }
             Input::Heard(carried) => {
                 nexus

@@ -12,13 +12,12 @@
 use std::{
     ffi::OsString,
     io::{ErrorKind, Write},
-    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
 };
 
 use messenger_core::{
-    Channel, Content, FilePath, MatrixFailure, RoomId, Subject, ThreadId,
+    Channel, Content, EventId, FilePath, MatrixFailure, RoomId, Subject, ThreadId,
     emission::{
         Announcing_Data, PostInThread_Data, PostRoot_Data, PostUnreadable_Data, Posting_Data,
         Rooting_Data,
@@ -28,9 +27,6 @@ use messenger_core::{
 use serde_json::{Map, Value, json};
 
 use crate::{flow_client::FlowClient, state::StateDirectory};
-
-/// What a failure says when the commander may have posted before it failed.
-pub const MAY_HAVE_POSTED: &str = "the post may have been made";
 
 /// The words posted at room level when a message could not be read. Tentative.
 pub const UNREADABLE_NOTICE: &str = "A message could not be read; please say it again.";
@@ -117,9 +113,10 @@ impl CommanderCall {
                 }
             }
         }
-        let output = child.wait_with_output().map_err(|error| {
-            MatrixFailure::Other(format!("the commander's end could not be awaited: {error}"))
-        })?;
+        // A commander whose end cannot be awaited may have posted.
+        let output = child
+            .wait_with_output()
+            .map_err(|_| MatrixFailure::Unobserved)?;
         Ok(Ended {
             standard_output: String::from_utf8_lossy(&output.stdout).into_owned(),
             standard_error: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -130,32 +127,27 @@ impl CommanderCall {
     /// The standard output of a call that ended with status 0.
     ///
     /// Killed by a signal, the commander has no exit status and may have
-    /// posted: that failure says so. Ending with a status other than 0 is a
-    /// failure in which Matrix Commander raised its send error before it ended.
+    /// posted: that failure is Unobserved. Ending with a status other than 0
+    /// is a failure in which Matrix Commander raised its send error before it
+    /// ended.
     fn standard_output(&self) -> Result<String, MatrixFailure> {
         let ended = self.run()?;
-        match (ended.status.code(), ended.status.signal()) {
-            (Some(0), _) => Ok(ended.standard_output),
-            (Some(code), _) => Err(MatrixFailure::Other(format!(
+        match ended.status.code() {
+            Some(0) => Ok(ended.standard_output),
+            Some(code) => Err(MatrixFailure::Other(format!(
                 "the commander exited with status {code}: {}",
                 ended.standard_error.trim()
             ))),
-            (None, signal) => Err(MatrixFailure::Other(format!(
-                "{MAY_HAVE_POSTED}: the commander was killed by signal {}",
-                signal.map_or_else(|| "unknown".to_owned(), |number| number.to_string())
-            ))),
+            None => Err(MatrixFailure::Unobserved),
         }
     }
 
     /// The event id of the post, from the first output line that is a JSON
-    /// object carrying one. Status 0 without one leaves the post possibly made.
-    fn posted_event_id(&self) -> Result<String, MatrixFailure> {
+    /// object carrying one. Status 0 without one leaves the post possibly
+    /// made: Unobserved.
+    fn posted_event_id(&self) -> Result<EventId, MatrixFailure> {
         let output = self.standard_output()?;
-        event_id(&output).ok_or_else(|| {
-            MatrixFailure::Other(format!(
-                "{MAY_HAVE_POSTED}: the commander ended with status 0 and printed no event id"
-            ))
-        })
+        event_id(&output).map(EventId).ok_or(MatrixFailure::Unobserved)
     }
 
     /// The content URI and decryption keys of an upload. Nothing is posted by
@@ -375,7 +367,7 @@ impl Commander {
 
     /// Posts an image in two calls: the encrypted upload, then the `m.image`
     /// event that carries its URI and keys. Its event id is returned.
-    fn post_image(&self, channel: &Channel, path: &FilePath, place: ImagePlace<'_>) -> Result<String, MatrixFailure> {
+    fn post_image(&self, channel: &Channel, path: &FilePath, place: ImagePlace<'_>) -> Result<EventId, MatrixFailure> {
         let image = Image::read(path)?;
         let upload = self
             .device_call(
@@ -408,7 +400,7 @@ impl Emitting for Commander {
             }
         };
         match posted {
-            Ok(event_id) => Rooting_Data::Rooted(ThreadId(event_id)),
+            Ok(EventId(event_id)) => Rooting_Data::Rooted(ThreadId(event_id)),
             Err(failure) => Rooting_Data::Unrooted(failure),
         }
     }
@@ -423,7 +415,7 @@ impl Emitting for Commander {
             }
         };
         match posted {
-            Ok(_) => Posting_Data::Posted,
+            Ok(event_id) => Posting_Data::Posted(event_id),
             Err(failure) => Posting_Data::Unposted(failure),
         }
     }
@@ -435,11 +427,15 @@ impl Emitting for Commander {
     async fn post_unreadable(&mut self, request: PostUnreadable_Data) -> Announcing_Data {
         let call = self.call(
             &request.channel,
-            vec![Argument::Message(UNREADABLE_NOTICE.to_owned())],
+            vec![
+                Argument::Message(UNREADABLE_NOTICE.to_owned()),
+                Argument::PrintEventId,
+                Argument::JsonOutput,
+            ],
             None,
         );
-        match call.standard_output() {
-            Ok(_) => Announcing_Data::Posted,
+        match call.posted_event_id() {
+            Ok(event_id) => Announcing_Data::Posted(event_id),
             Err(failure) => Announcing_Data::Unposted(failure),
         }
     }

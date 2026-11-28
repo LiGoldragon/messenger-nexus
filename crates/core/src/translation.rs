@@ -60,13 +60,15 @@ impl TryFrom<Outcome> for Output {
             Outcome::Opening(Outcome_Opening_Data::Refused(refusal)) => {
                 Ok(Output::Refused(refusal))
             }
-            Outcome::Saying(Outcome_Saying_Data::Said) => Ok(Output::Said),
+            Outcome::Saying(Outcome_Saying_Data::Said(event_id)) => Ok(Output::Said(event_id)),
             Outcome::Saying(Outcome_Saying_Data::Refused(refusal)) => Ok(Output::Refused(refusal)),
             Outcome::Hearing(Outcome_Hearing_Data::Delivered) => Ok(Output::HeardAccepted),
             Outcome::Hearing(Outcome_Hearing_Data::Refused(refusal)) => {
                 Ok(Output::Refused(refusal))
             }
-            Outcome::Unreadable(Unreadable_Data::Announced | Unreadable_Data::Withheld) => {
+            // Announced or withheld, the Unread is accepted alike: the notice's
+            // event id stays with the operation's outcome.
+            Outcome::Unreadable(Unreadable_Data::Announced(_) | Unreadable_Data::Withheld) => {
                 Ok(Output::UnreadAccepted)
             }
             Outcome::Unreadable(Unreadable_Data::Refused(refusal)) => Ok(Output::Refused(refusal)),

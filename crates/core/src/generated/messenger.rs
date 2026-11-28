@@ -86,6 +86,7 @@ pub enum MatrixFailure {
     Forbidden,
     UnknownRoom,
     Encryption,
+    Unobserved,
     Other(String),
 }
 #[rustfmt::skip]

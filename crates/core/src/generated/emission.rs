@@ -62,7 +62,7 @@ pub enum Rooting_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Posting_Data {
-    Posted,
+    Posted(messenger::EventId),
     Unposted(messenger::MatrixFailure),
 }
 #[rustfmt::skip]
@@ -76,7 +76,7 @@ pub enum Delivery_Data {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "datom", derive(datom_codec::Datomizable, datom_codec::Composing))]
 pub enum Announcing_Data {
-    Posted,
+    Posted(messenger::EventId),
     Unposted(messenger::MatrixFailure),
 }
 #[rustfmt::skip]

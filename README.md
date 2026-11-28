@@ -16,8 +16,11 @@ not what Ethos Zero generates.
 
 The ordinary Signal takes `Open.{ Address Subject Content }`,
 `Say.{ ThreadId Content }`, `Heard.{ Option<ThreadId> Content }` and
-`Unread`, and answers `Opened.ThreadId`, `Said`, `HeardAccepted`,
-`UnreadAccepted` or `Refused.Refusal`. Open takes an explicit opener
+`Unread.EventId`, and answers `Opened.ThreadId`, `Said.EventId`,
+`HeardAccepted`, `UnreadAccepted` or `Refused.Refusal`. Every post the
+Commander makes returns its event id: an opened thread is named by its
+root's, `Said` carries the post's in the thread, and the room-level notice's
+stays with the operation's outcome (`Announced.EventId`). Open takes an explicit opener
 Address, a tentative stand-in for process-derived caller identity. The meta
 Signal takes `Configure.Setting` and `Observe`, and answers `Configured`,
 `Observed.Configuration` or `Refused.Reason`. A Setting sets one value of
@@ -30,6 +33,11 @@ through: the one configured part an emission to the room carries.
 executable. Open and Say post text or an image (`Image.FilePath`): an image
 is uploaded encrypted, then posted as an `m.image` event, at the root or in
 the thread. A Heard image is refused.
+
+A call that ended before its outcome was seen, and may have posted, fails
+`Unobserved`: the commander was killed by a signal, its end could not be
+awaited, or it ended with status 0 and printed no event id. The one-shot
+answers it typed, `Refused.MatrixFailure.Unobserved`.
 
 The one-notice rule: an `Unread` (a message that could not be decrypted)
 posts one room-level notice; every further `Unread` is withheld, answered

@@ -4,7 +4,8 @@ Library
   Text.String
   FilePath.String
   ThreadId.String
-  ; Tentative name: the Matrix event id of a message that could not be read.
+  ; Tentative name: the Matrix event id of a message: one that could not be
+  ; read, or a post the commander made.
   EventId.String
   Content.[ Text
             Image.FilePath ]
@@ -30,6 +31,10 @@ Library
                   Forbidden
                   UnknownRoom
                   Encryption
+                  ; The call ended before its outcome was seen, and the post may
+                  ; have been made: killed by a signal, unawaitable, or ended
+                  ; with status 0 and no event id.
+                  Unobserved
                   Other.String ]
   ExitStatus.Integer
   FlowFailure.[ Exited.ExitStatus

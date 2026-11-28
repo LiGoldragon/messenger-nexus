@@ -7,7 +7,7 @@ Signal
   Heard.{ Option<ThreadId> Content }
   Unread.EventId ]
 [ Opened.ThreadId
-  Said
+  Said.EventId
   HeardAccepted
   UnreadAccepted
   Refused.Refusal ]

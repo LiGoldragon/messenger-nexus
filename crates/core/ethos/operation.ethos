@@ -10,11 +10,11 @@ Operation
   Observing ]
 [ Opening.[ Opened.ThreadId
             Refused.Refusal ]
-  Saying.[ Said
+  Saying.[ Said.EventId
            Refused.Refusal ]
   Hearing.[ Delivered
             Refused.Refusal ]
-  Unreadable.[ Announced
+  Unreadable.[ Announced.EventId
                Withheld
                Refused.Refusal ]
   Configuring.[ Configured
