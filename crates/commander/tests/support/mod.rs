@@ -58,9 +58,13 @@ pub struct Stub {
 impl Stub {
     const PRELUDE: &'static str = "#!/bin/sh\n\
         here=\"${0%/*}\"\n\
+        run=$(( $(cat \"$here/runs\" 2>/dev/null || echo 0) + 1 ))\n\
+        echo \"$run\" > \"$here/runs\"\n\
         : > \"$here/argv\"\n\
         for argument in \"$@\"; do printf '%s\\0' \"$argument\" >> \"$here/argv\"; done\n\
-        cat > \"$here/stdin\"\n";
+        cat > \"$here/stdin\"\n\
+        cp \"$here/argv\" \"$here/argv.$run\"\n\
+        cp \"$here/stdin\" \"$here/stdin.$run\"\n";
 
     pub fn new(scratch: &Scratch, body: &str) -> Self {
         let directory = scratch.path().join("stub");
@@ -75,9 +79,30 @@ impl Stub {
         self.directory.join("program")
     }
 
-    /// The arguments of the one run, or `None` if it never ran.
+    /// The arguments of the last run, or `None` if it never ran.
     pub fn argv(&self) -> Option<Vec<String>> {
-        let bytes = fs::read(self.directory.join("argv")).ok()?;
+        Self::arguments(&self.directory.join("argv"))
+    }
+
+    /// The arguments of the run numbered `run`, from 1.
+    pub fn argv_of(&self, run: usize) -> Option<Vec<String>> {
+        Self::arguments(&self.directory.join(format!("argv.{run}")))
+    }
+
+    /// The standard input of the run numbered `run`, from 1.
+    pub fn stdin_of(&self, run: usize) -> String {
+        fs::read_to_string(self.directory.join(format!("stdin.{run}"))).unwrap()
+    }
+
+    /// How many times the stub ran.
+    pub fn runs(&self) -> usize {
+        fs::read_to_string(self.directory.join("runs"))
+            .map(|count| count.trim().parse().unwrap())
+            .unwrap_or(0)
+    }
+
+    fn arguments(path: &Path) -> Option<Vec<String>> {
+        let bytes = fs::read(path).ok()?;
         let mut arguments: Vec<String> = bytes
             .split(|byte| *byte == 0)
             .map(|word| String::from_utf8(word.to_vec()).unwrap())

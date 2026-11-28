@@ -97,9 +97,6 @@ pub struct Messenger<Memory, Emission> {
 
 impl<Memory: Remembering, Emission: Emitting> Opening for Messenger<Memory, Emission> {
     async fn open(&mut self, request: Operation_Opening_Data) -> Outcome_Opening_Data {
-        if !matches!(&request.content, Content::Text(_)) {
-            return Outcome_Opening_Data::Refused(Refusal::UnsupportedContent);
-        }
         let mut state = match self.memory.recall() {
             Ok(state) => state,
             Err(refusal) => return Outcome_Opening_Data::Refused(refusal),
@@ -137,9 +134,6 @@ impl<Memory: Remembering, Emission: Emitting> Opening for Messenger<Memory, Emis
 
 impl<Memory: Remembering, Emission: Emitting> Saying for Messenger<Memory, Emission> {
     async fn say(&mut self, request: Operation_Saying_Data) -> Outcome_Saying_Data {
-        if !matches!(&request.content, Content::Text(_)) {
-            return Outcome_Saying_Data::Refused(Refusal::UnsupportedContent);
-        }
         let state = match self.memory.recall() {
             Ok(state) => state,
             Err(refusal) => return Outcome_Saying_Data::Refused(refusal),
