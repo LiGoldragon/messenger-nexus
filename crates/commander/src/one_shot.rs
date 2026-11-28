@@ -6,9 +6,11 @@
 //! the Commander, and print the typed answer. Nothing runs between two calls.
 
 use std::{
+    ffi::OsString,
     future::Future,
     path::PathBuf,
     pin::pin,
+    process::ExitCode,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
     thread::{self, Thread},
@@ -163,5 +165,54 @@ impl OneShot {
     /// A call of the meta Signal, `communication-meta`.
     pub fn meta(&self, text: &str) -> Result<Answer, Fault> {
         self.run::<MetaInput, MetaOutput>(text)
+    }
+}
+
+/// A one-shot command: the Signal it answers. Each binary is one of these run
+/// on its arguments, so the command a person runs and the one a test runs are
+/// the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `communication <state dir> '<Signal datom>'`
+    Ordinary,
+    /// `communication-meta <state dir> '<meta Signal datom>'`
+    Meta,
+}
+
+impl Command {
+    fn usage(self) -> &'static str {
+        match self {
+            Self::Ordinary => "usage: communication <state dir> '<Signal datom>'",
+            Self::Meta => "usage: communication-meta <state dir> '<meta Signal datom>'",
+        }
+    }
+
+    /// One call from the arguments after the program's name: the answer
+    /// printed, ending 0, or 1 where it refuses; 2 where no answer was reached.
+    pub fn run(self, arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
+        let arguments: Vec<OsString> = arguments.into_iter().collect();
+        let [state, datom] = arguments.as_slice() else {
+            eprintln!("{}", self.usage());
+            return ExitCode::from(2);
+        };
+        let Some(datom) = datom.to_str() else {
+            eprintln!("the datom is not UTF-8");
+            return ExitCode::from(2);
+        };
+        let one_shot = OneShot::new(state);
+        let answered = match self {
+            Self::Ordinary => one_shot.ordinary(datom),
+            Self::Meta => one_shot.meta(datom),
+        };
+        match answered {
+            Ok(Answer { text, refused }) => {
+                println!("{text}");
+                ExitCode::from(u8::from(refused))
+            }
+            Err(fault) => {
+                eprintln!("{fault}");
+                ExitCode::from(2)
+            }
+        }
     }
 }
