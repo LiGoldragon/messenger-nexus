@@ -11,6 +11,10 @@
   outputs = { self, base, ethos-zero }:
     base.lib.workspaceOutputs {
       cargoNix = ./Cargo.nix;
+      # The communication tests require its trace feature.
+      memberChecks = { check, ... }: {
+        communication = check "communication" [ "trace" ];
+      };
       extraChecks = { pkgs, ... }: {
         ethos-generated = pkgs.runCommand "messenger-ethos-generated" {
           compiler = ethos-zero.packages.${pkgs.stdenv.hostPlatform.system}.ethos-zero;
