@@ -1,108 +1,78 @@
 //! The edge to the flows: one run of the Flow client per heard message.
 //!
 //! This is the one place the communication translator speaks to the Flow Nexus.
-//! When the edge becomes the Flow Nexus's own Signal, `FlowClient::deliver` is
-//! replaced and nothing else changes. The emission carries the client's path;
-//! the translator keeps none.
+//! The emission carries the client's path; the translator keeps none.
 //!
-//! The edge is still text. The Send request and its replies (`SendRequest`,
-//! `SendAccepted.VisibleSendAcceptance`, `SendRefused.VisibleRefusal`,
-//! `Failed.VisibleSendFailure`) are signal-flow's, not flow-ethos's at the rev
-//! this workspace pins, so the reply is read here by its heads, and a reply
-//! that is none of them, or none at all, is reported as `Unrecognised` with
-//! what came back: never taken as delivered.
+//! The edge is typed both ways by signal-flow. The argument is a signal-flow
+//! `Input`, a `Send` of the living's words as its `Living.{ Context Verbatim }`,
+//! written by the datom codec; the reply the client prints is decoded as a
+//! signal-flow `Output`. A reply that does not decode, or decodes to no Send
+//! reply, is `Unrecognised` with what came back: never taken as delivered.
 
 use std::process::{Command, Stdio};
 
-use datom_codec::{Datom, Datomizable, Form};
+use datom_codec::{Actualizing, Budget, Datomizable, Path, Potential};
 use messenger_core::{
     ExitStatus, FlowFailure,
     emission::{About, Deliver_Data, Delivery_Data},
 };
-use protos::{Protosizable, Textualizable};
+use protos::{Compactable, Protosizable, ReaderBudget};
+use signal_flow::{
+    Context, Input, Output, SendRequest, SendableMessage, SendableRequest,
+    SendableRequest_Living_Data, Verbatim, VisibleDeliveryState, VisibleSendAcceptance,
+};
 
 use crate::time_limit::{Bounded, TimeLimit, Waiting};
 
 /// What a message heard outside every thread is said to be about. Tentative.
 pub const OUTSIDE_ANY_THREAD: &str = "outside any thread";
 
-/// The head of the reply to an admitted Send, then the delivery states it can
-/// carry: those where the message goes on toward its recipient, and those
-/// where it never reaches it.
-const ACCEPTED_HEAD: &str = "SendAccepted";
-const ONGOING_STATES: [&str; 7] = [
-    "Queued",
-    "Attempting",
-    "Retryable",
-    "Uncertain",
-    "Delivered",
-    "Read",
-    "Archived",
-];
-const ENDED_STATES: [&str; 2] = ["Failed", "Withdrawn"];
+/// The most a reply is read for; a Send reply is one short datom.
+const READING_LIMIT: usize = 65_536;
 
-/// The heads of the replies to a Send Flow refused or failed; the client
-/// prints the reply and still exits 0.
-const REFUSAL_HEADS: [&str; 2] = ["SendRefused", "Failed"];
-
-/// A Flow client's reply on status 0, as read by its heads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A Flow client's reply on status 0, decoded as signal-flow's.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Admitted, and going on toward the recipient.
-    Accepted,
+    Accepted(VisibleSendAcceptance),
     /// Refused, failed, or admitted in a state that never reaches it.
-    Refused,
-    /// Empty, or no Send reply Flow gives.
+    Refused(Box<Output>),
+    /// Undecodable, empty, or no Send reply.
     Unrecognised,
 }
 
 impl Reply {
-    /// The name at the head of a datom: up to its first `.`, space, brace or
-    /// bracket.
-    fn head(text: &str) -> &str {
-        let end = text
-            .find(|character: char| {
-                character == '.' || character.is_whitespace() || "{}[]".contains(character)
-            })
-            .unwrap_or(text.len());
-        &text[..end]
-    }
-
-    pub fn read(reply: &str) -> Self {
-        let head = Self::head(reply);
-        if REFUSAL_HEADS.contains(&head) {
-            Self::Refused
-        } else if head == ACCEPTED_HEAD {
-            Self::acceptance(&reply[head.len()..])
-        } else {
-            Self::Unrecognised
-        }
-    }
-
-    /// `.{ RequestId DeliveryCursor VisibleDeliveryState }`, after the head.
-    fn acceptance(body: &str) -> Self {
-        let Some(inner) = body
-            .strip_prefix(".{")
-            .and_then(|rest| rest.trim_end().strip_suffix('}'))
-        else {
-            return Self::Unrecognised;
+    /// The reply text decoded as one signal-flow `Output`.
+    fn decode(text: &str) -> Option<Output> {
+        let mut budget = Budget {
+            remaining: READING_LIMIT as i64,
+            reader: ReaderBudget::try_from(READING_LIMIT).ok()?,
+            depth: 0,
+            maximum_depth: 1_024,
         };
-        let mut fields = inner.split_whitespace();
-        let request_id = fields.next().unwrap_or_default();
-        let cursor = fields.next().unwrap_or_default();
-        let state = Self::head(fields.next().unwrap_or_default());
-        let request_id_reads = request_id.len() == 4
-            && request_id
-                .chars()
-                .all(|character| character.is_ascii_digit() || character.is_ascii_lowercase());
-        if !request_id_reads || cursor.parse::<i64>().is_err() {
-            Self::Unrecognised
-        } else if ONGOING_STATES.contains(&state) {
-            Self::Accepted
-        } else if ENDED_STATES.contains(&state) {
-            Self::Refused
-        } else {
-            Self::Unrecognised
+        Potential::<Output>::from(text).actualize(&mut budget).ok()
+    }
+
+    pub fn read(text: &str) -> Self {
+        match Self::decode(text) {
+            Some(Output::SendAccepted(acceptance)) => match acceptance.visible_delivery_state {
+                VisibleDeliveryState::Queued
+                | VisibleDeliveryState::Attempting
+                | VisibleDeliveryState::Retryable(_)
+                | VisibleDeliveryState::Uncertain
+                | VisibleDeliveryState::Delivered
+                | VisibleDeliveryState::Read
+                | VisibleDeliveryState::Archived => Self::Accepted(acceptance),
+                VisibleDeliveryState::Failed(_)
+                | VisibleDeliveryState::Withdrawn
+                | VisibleDeliveryState::Abandoned => {
+                    Self::Refused(Box::new(Output::SendAccepted(acceptance)))
+                }
+            },
+            Some(reply @ (Output::SendRefused(_) | Output::Failed(_))) => {
+                Self::Refused(Box::new(reply))
+            }
+            Some(_) | None => Self::Unrecognised,
         }
     }
 }
@@ -118,33 +88,31 @@ impl FlowClient {
         Self { time_limit }
     }
 
-    /// A string as datom text: always in guillemets, escaped by the codec.
-    fn guillemets(content: &str) -> String {
-        Datom {
-            path: Vec::new(),
-            form: Form::String(content.to_owned()),
-        }
-        .protosize()
-        .textualize()
+    /// The Send: a MiddleAbrupt Living message, never Soft, to the address;
+    /// its Context what the words were about, its Verbatim his words.
+    pub fn request(request: &Deliver_Data) -> Input {
+        let context = match &request.about {
+            About::Subject(subject) => subject.0.clone(),
+            About::Outside => OUTSIDE_ANY_THREAD.to_owned(),
+        };
+        Input::Send(SendRequest {
+            address: request.address.clone(),
+            sendable_message: SendableMessage::MiddleAbrupt(SendableRequest::Living(
+                SendableRequest_Living_Data {
+                    context: Context(context),
+                    verbatim: Verbatim(request.text.0.clone()),
+                },
+            )),
+        })
     }
 
-    /// The one argument: a MiddleAbrupt Living message, never Soft, to the
-    /// address, about the subject or about nothing, saying the text.
+    /// The one argument: the Send as datom text on one line, written by the
+    /// codec as the flow client prints its replies.
     pub fn argument(request: &Deliver_Data) -> String {
-        let address = request
-            .address
-            .datomize(Vec::new())
+        Self::request(request)
+            .datomize(Path::new())
             .protosize()
-            .textualize();
-        let about = match &request.about {
-            About::Subject(subject) => subject.0.as_str(),
-            About::Outside => OUTSIDE_ANY_THREAD,
-        };
-        format!(
-            "Send.{{ {address} MiddleAbrupt.Living.{{ {} {} }} }}",
-            Self::guillemets(about),
-            Self::guillemets(&request.text.0),
-        )
+            .compact()
     }
 
     /// Runs the client within its time limit. Past it the client is killed
@@ -172,8 +140,8 @@ impl FlowClient {
                 let reply = String::from_utf8_lossy(&output.stdout);
                 let reply = reply.trim().to_owned();
                 match Reply::read(&reply) {
-                    Reply::Accepted => Delivery_Data::Delivered,
-                    Reply::Refused => Delivery_Data::Undelivered(FlowFailure::Refused(reply)),
+                    Reply::Accepted(_) => Delivery_Data::Delivered,
+                    Reply::Refused(_) => Delivery_Data::Undelivered(FlowFailure::Refused(reply)),
                     Reply::Unrecognised => {
                         Delivery_Data::Undelivered(FlowFailure::Unrecognised(reply))
                     }

@@ -143,16 +143,19 @@ killed with it; Matrix Commander and the Flow client start none.
 
 ### The Flow edge
 
-The edge to the flows is still text. The Flow client's reply on status 0 is
-read by its heads: `SendAccepted.{ RequestId Cursor State }` with a state in
-which the message goes on toward its recipient (`Queued`, `Attempting`,
-`Retryable`, `Uncertain`, `Delivered`, `Read`, `Archived`) is `Delivered`;
-`SendRefused`, `Failed`, or an accepted Send in state `Failed` or
-`Withdrawn`, is `Undelivered.FlowFailure.Refused` with the reply; any other
-reply, an empty one among them, is `Undelivered.FlowFailure.Unrecognised`
-with what came back, never taken as delivered. A client that exits non-zero
-is `Exited`, one a signal ended (the time limit among them) is `Signalled`,
-one that did not start is `Unstarted`.
+The edge is signal-flow's (0.70.0) both ways. The argument is its `Input`,
+a `Send` whose `MiddleAbrupt.Living.{ Context Verbatim }` carries what the
+words were about (the thread's subject, or `«outside any thread»`) and his
+words exactly as the room gave them, written compact on one line by the
+datom codec; the reply the client prints on status 0 is decoded as its
+`Output`. An ongoing `SendAccepted` is `Delivered`; `SendRefused`, `Failed`
+or an ended `SendAccepted` (`Failed`, `Withdrawn`) is
+`Undelivered.FlowFailure.Refused` with the reply; a reply that does not
+decode, or is no Send reply, an empty one among them, is
+`Undelivered.FlowFailure.Unrecognised` with what came back, never taken as
+delivered. A client that exits non-zero is `Exited`, one a signal ended (the
+time limit among them) is `Signalled`, one that did not start is
+`Unstarted`.
 
 ### Departures
 
